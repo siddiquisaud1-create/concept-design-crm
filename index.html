@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#0F2942" />
 <meta name="mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
-<title>CONSEPT DESIGN CRM</title>
+<title>CONCEPT DESIGN CRM</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230F2942'/%3E%3Cpath d='M12 31L32 14l20 17' fill='none' stroke='%23fff' stroke-width='4.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3Crect x='18' y='30' width='28' height='20' fill='%231E4976' stroke='%23fff' stroke-width='3.5'/%3E%3Crect x='23' y='37' width='8' height='13' fill='%230F2942' stroke='%23fff' stroke-width='2.5'/%3E%3Crect x='35' y='36' width='7' height='7' fill='%23C98E2E' stroke='%23fff' stroke-width='2'/%3E%3C/svg%3E" />
 <style>
   :root {
@@ -516,13 +516,13 @@
         </svg>
       </div>
       <div style="min-width:0;">
-        <div class="sb-title" id="sbTitle">CONSEPT DESIGN CRM</div>
+        <div class="sb-title" id="sbTitle">CONCEPT DESIGN CRM</div>
         <div class="sb-sub">Client &amp; Field CRM</div>
       </div>
     </div>
     <nav class="sb-nav" id="sbNav"></nav>
     <div class="sb-foot">
-      <div class="save-pill"><span class="save-dot"></span><span>Offline • Saved on Device</span></div>
+      <div class="save-pill"><span class="save-dot"></span><span>Checking Google Sheets connection…</span></div>
       
     </div>
   </aside>
@@ -719,7 +719,7 @@ function defaultSchedule() {
 function freshState() {
   return {
     me: 'Owner',
-    company: 'CONSEPT DESIGN CRM',
+    company: 'CONCEPT DESIGN CRM',
     subtitle: 'Residential Planning & Structural Design',
     officeAddr: '',
     shift: '12:00 PM',
@@ -833,6 +833,10 @@ let crmCloudFrame = null, crmCloudForm = null;
 function crmCloudStatus(message) {
   const el = document.getElementById('toast');
   if (el) { el.textContent = message; el.classList.add('show'); clearTimeout(crmCloudStatus._t); crmCloudStatus._t = setTimeout(() => el.classList.remove('show'), 3200); }
+  const pill = document.querySelector('.save-pill span:last-child');
+  const dot = document.querySelector('.save-pill .save-dot');
+  if (pill) pill.textContent = message.includes('Connected to Google Sheets') || message.includes('Cloud saved successfully') ? 'Connected • Google Sheets' : message.includes('Cloud save failed') || message.includes('Offline mode') || message.includes('conflict') ? 'Offline • Saved on Device' : 'Syncing to Google Sheets…';
+  if (dot) dot.style.background = pill && pill.textContent.startsWith('Connected') ? '#4ADE80' : '#F59E0B';
   console.info('[CRM cloud]', message);
 }
 function crmEnsurePostFrame() {
@@ -886,17 +890,32 @@ function crmCloudLoad() {
     document.head.appendChild(script);
   });
 }
+function crmHasSavedRecords(state) {
+  if (!state || typeof state !== 'object') return false;
+  const collections = ['leads','orders','contractors','materialShops','teamMembers','staffMembers','expenses'];
+  return collections.some(key => Array.isArray(state[key]) && state[key].length > 0);
+}
 async function crmCloudStart() {
   try {
     const remote = await crmCloudLoad();
     crmCloudVersion = Number(remote.version) || 0;
-    if (remote.state && typeof remote.state === 'object') {
+    const remoteHasRecords = crmHasSavedRecords(remote.state);
+    const localHasRecords = crmHasSavedRecords(S);
+
+    // Do not replace useful browser data with an empty first-time cloud record.
+    if (remoteHasRecords) {
       S = Object.assign(freshState(), remote.state);
       try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch(e) {}
     }
+
     crmCloudReady = true;
-    if (!remote.state) { crmCloudDirty = true; crmCloudSave(); }
-    crmCloudStatus('Connected to Google Sheets as ' + (remote.email || 'authorised user'));
+    if (!remoteHasRecords && localHasRecords) {
+      crmCloudDirty = true;
+      crmCloudSave();
+      crmCloudStatus('Uploading existing device data to Google Sheets…');
+    } else {
+      crmCloudStatus('Connected to Google Sheets as ' + (remote.email || 'authorised user'));
+    }
   } catch (e) {
     crmCloudReady = false;
     crmCloudStatus('Offline mode — cloud not connected: ' + e.message);
@@ -1185,7 +1204,7 @@ function viewDashboard() {
     <div class="hero">
       <div>
         <div class="hero-kicker">${esc(S.subtitle)} • Mon–Sat (${esc(S.shift)})</div>
-        <div class="hero-title">CONSEPT DESIGN CRM</div>
+        <div class="hero-title">CONCEPT DESIGN CRM</div>
       </div>
       <div class="hero-btns no-print">
         <button class="btn btn-gold btn-sm" onclick="openLeadModal()">+ New Lead</button>
@@ -1630,7 +1649,7 @@ function viewSync() {
 }
 
 function saveSettings() {
-  S.company = document.getElementById('stCo').value.trim() || 'CONSEPT DESIGN CRM';
+  S.company = document.getElementById('stCo').value.trim() || 'CONCEPT DESIGN CRM';
   S.subtitle = document.getElementById('stSub').value.trim() || 'Residential Planning';
   S.officeAddr = document.getElementById('stAddr').value.trim();
   S.me = document.getElementById('stMe').value.trim() || 'Owner';
@@ -2171,11 +2190,11 @@ function exportCSV() {
     const hist = (l.history || []).map(h => `[${h.date} ${h.time || ''} - ${h.kind} - ${h.by}]: ${h.text}`).join(' | ');
     return [l.code, l.date, l.day, l.by, l.name, l.phone, l.area, l.plot, l.road, l.type, STATUS_LABELS[l.status] || l.status, l.nextType, l.nextDate, l.nextTime, l.fuel, (l.history || []).length, hist].map(csvCell).join(',');
   });
-  dlFile([hdr.join(','), ...rows].join('\n'), `CONSEPT_DESIGN_CRM_Leads_${todayStr()}.csv`, 'text/csv;charset=utf-8;');
+  dlFile([hdr.join(','), ...rows].join('\n'), `CONCEPT_DESIGN_CRM_Leads_${todayStr()}.csv`, 'text/csv;charset=utf-8;');
   toast('CSV exported with comment history');
 }
 function downloadJSON() {
-  dlFile(JSON.stringify(S, null, 2), `CONSEPT_DESIGN_CRM_Backup_${todayStr()}.json`, 'application/json');
+  dlFile(JSON.stringify(S, null, 2), `CONCEPT_DESIGN_CRM_Backup_${todayStr()}.json`, 'application/json');
   toast('JSON backup downloaded');
 }
 function uploadJSON(ev) {
@@ -2262,7 +2281,7 @@ function clearAll() {
   });
 }
 
-// CONSEPT DESIGN CRM v3 upgrade layer — self-contained, offline-first.
+// CONCEPT DESIGN CRM v3 upgrade layer — self-contained, offline-first.
 // Google Drive REST sync is optional and requires an HTTPS-hosted origin + user's OAuth client ID.
 (function(){
   const FRESH_FLAG='fp_pro_fresh_reset_v3';
@@ -2387,17 +2406,17 @@ function clearAll() {
   <div class="card"><div class="c-head"><div class="c-title">Google Drive Auto Sync</div></div><div class="fg"><label>Google OAuth Web Client ID</label><input class="inp" id="driveClient" value="${esc(S.driveClientId)}" placeholder="xxxx.apps.googleusercontent.com"></div><p class="c-sub" style="margin:8px 0">Enable Google Drive API in your Google Cloud project, create an OAuth Web Client, and authorize this app's HTTPS origin. Drive sync stores one private CRM backup file in your Drive app data.</p><div class="fg2"><button class="btn btn-primary" onclick="connectDrive()">Connect Google Drive</button><button class="btn btn-soft" onclick="driveSyncNow(true)">Sync Now</button><button class="btn btn-outline" onclick="disconnectDrive()">Disconnect</button></div><div id="driveStatus" class="sync-status">${window.fpDriveToken?'Connected for this session':'Not connected'}</div></div>
   <div class="card"><div class="c-head"><div class="c-title">Business Profile & Preferences</div></div><div class="fg2">${field('Company / Brand Name','stCo',S.company)}${field('Subtitle / Service Line','stSub',S.subtitle)}${field('Engineer Qualification','stEng',S.engineer)}${field('Office Address','stAddr',S.officeAddr)}${field('Active User Name','stMe',S.me)}${field('Shift Start Time','stSh',S.shift)}${field('Weekly Visit Goal','stGoal',S.weeklyGoal,'number')}<div class="fg"><label>Language</label><select class="inp" id="stLg"><option value="hinglish" ${S.lang==='hinglish'?'selected':''}>Hinglish</option><option value="english" ${S.lang==='english'?'selected':''}>English</option></select></div></div><button class="btn btn-primary btn-block" onclick="saveSettingsV3()">Save Settings</button></div>
   <div class="card"><div class="c-head"><div class="c-title">Other Tools</div></div><div class="fg2"><button class="btn btn-wa" onclick="openReportModal()">Daily WhatsApp Report</button><button class="btn btn-outline" onclick="window.print()">Print</button><button class="btn btn-del" onclick="clearAll()">Clear All Data</button></div></div></div>`;}
-  function saveSettingsV3(){S.company=document.getElementById('stCo').value.trim()||'CONSEPT DESIGN CRM';S.subtitle=document.getElementById('stSub').value.trim();S.engineer=document.getElementById('stEng').value.trim();S.officeAddr=document.getElementById('stAddr').value.trim();S.me=document.getElementById('stMe').value.trim()||'Owner';S.shift=document.getElementById('stSh').value.trim()||'12:00 PM';S.weeklyGoal=Number(document.getElementById('stGoal').value)||90;S.lang=document.getElementById('stLg').value;S.driveClientId=document.getElementById('driveClient').value.trim();save();render();toast('Settings saved');}
+  function saveSettingsV3(){S.company=document.getElementById('stCo').value.trim()||'CONCEPT DESIGN CRM';S.subtitle=document.getElementById('stSub').value.trim();S.engineer=document.getElementById('stEng').value.trim();S.officeAddr=document.getElementById('stAddr').value.trim();S.me=document.getElementById('stMe').value.trim()||'Owner';S.shift=document.getElementById('stSh').value.trim()||'12:00 PM';S.weeklyGoal=Number(document.getElementById('stGoal').value)||90;S.lang=document.getElementById('stLg').value;S.driveClientId=document.getElementById('driveClient').value.trim();save();render();toast('Settings saved');}
   window.saveSettingsV3=saveSettingsV3;
   // Google Drive OAuth popup + Drive REST API. Access token is session-only; never written to CRM data.
   function connectDrive(){const id=document.getElementById('driveClient')?.value.trim()||S.driveClientId;if(!id){toast('Enter Google OAuth Client ID first');return;}S.driveClientId=id;save();if(location.protocol!=='https:'&&location.hostname!=='localhost'&&location.hostname!=='127.0.0.1'){toast('Drive sync needs HTTPS hosting; local file mode remains offline');setDriveStatus('Use a secure HTTPS-hosted copy to connect Google Drive.','warn');return;}const begin=()=>{try{const client=google.accounts.oauth2.initTokenClient({client_id:id,scope:'https://www.googleapis.com/auth/drive.appdata',callback:resp=>{if(resp&&resp.access_token){window.fpDriveToken=resp.access_token;window.fpDriveAuto=true;setDriveStatus('Connected — automatic sync enabled','good');driveSyncNow(true);}else{setDriveStatus('Google authorization was not completed','warn');}}});client.requestAccessToken({prompt:'consent'});}catch(e){setDriveStatus('Google sign-in could not start: '+e.message,'warn');}};if(window.google?.accounts?.oauth2){begin();return;}const script=document.createElement('script');script.src='https://accounts.google.com/gsi/client';script.async=true;script.defer=true;script.onload=begin;script.onerror=()=>setDriveStatus('Could not load Google sign-in. Check your internet connection.','warn');document.head.appendChild(script);}
   function setDriveStatus(t,cls){const e=document.getElementById('driveStatus');if(e){e.textContent=t;e.className='sync-status '+(cls||'');}}
   function disconnectDrive(){window.fpDriveToken='';window.fpDriveAuto=false;setDriveStatus('Disconnected','warn');}
-  async function driveSyncNow(manual){if(!window.fpDriveToken){toast('Connect Google Drive first');return;}if(window.fpDriveSyncBusy)return;window.fpDriveSyncBusy=true;try{const headers={Authorization:'Bearer '+window.fpDriveToken};let fileId=S.driveFileId;if(!fileId){const list=await fetch('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)',{headers});if(!list.ok)throw new Error('Drive list failed: '+list.status);const j=await list.json();const f=(j.files||[]).find(x=>x.name==='CONSEPT_DESIGN_CRM_AutoBackup.json');if(f)fileId=f.id;}if(fileId){const get=await fetch('https://www.googleapis.com/drive/v3/files/'+fileId+'?alt=media',{headers});if(!get.ok)throw new Error('Drive download failed: '+get.status);const remote=await get.json();const lr=mergeLeads(S.leads,Array.isArray(remote.leads)?remote.leads:[]);const or=mergeOrders(S.orders,Array.isArray(remote.orders)?remote.orders:[]);S.leads=lr.list;S.orders=or.list;['contractors','materialShops','teamMembers','staffMembers','expenses'].forEach(k=>{const m=new Map((S[k]||[]).map(x=>[x.id,x]));(Array.isArray(remote[k])?remote[k]:[]).forEach(x=>{if(!x||!x.id)return;const old=m.get(x.id);if(!old||(+x.updatedAt||0)>(+old.updatedAt||0))m.set(x.id,x);});S[k]=Array.from(m.values());});S.leadSeq=Math.max(S.leadSeq||1,Number(remote.leadSeq)||1);S.orderSeq=Math.max(S.orderSeq||1,Number(remote.orderSeq)||1);S.contractorSeq=Math.max(S.contractorSeq||1,Number(remote.contractorSeq)||1);S.shopSeq=Math.max(S.shopSeq||1,Number(remote.shopSeq)||1);S.driveFileId=fileId;}const payload={v:3,exportedAt:new Date().toISOString(),...S};const blob=new Blob([JSON.stringify(payload)],{type:'application/json'});let res;if(fileId){res=await fetch('https://www.googleapis.com/upload/drive/v3/files/'+fileId+'?uploadType=media',{method:'PATCH',headers:Object.assign({},headers,{'Content-Type':'application/json'}),body:blob});}else{const meta={name:'CONSEPT_DESIGN_CRM_AutoBackup.json',mimeType:'application/json',parents:['appDataFolder']};const form=new FormData();form.append('metadata',new Blob([JSON.stringify(meta)],{type:'application/json'}));form.append('file',blob);res=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers,body:form});}if(!res.ok)throw new Error('Drive upload failed: '+res.status);const out=await res.json().catch(()=>({}));if(out.id)S.driveFileId=out.id;try{localStorage.setItem(STORE_KEY,JSON.stringify(S));}catch(e){}window.fpDriveAuto=true;setDriveStatus('Drive sync complete: '+new Date().toLocaleString(),'good');if(manual){render();toast('Google Drive backup merged and synced');}}catch(e){setDriveStatus(e.message+' — reconnect if token expired','warn');if(manual)toast('Drive sync failed');}finally{window.fpDriveSyncBusy=false;}}
+  async function driveSyncNow(manual){if(!window.fpDriveToken){toast('Connect Google Drive first');return;}if(window.fpDriveSyncBusy)return;window.fpDriveSyncBusy=true;try{const headers={Authorization:'Bearer '+window.fpDriveToken};let fileId=S.driveFileId;if(!fileId){const list=await fetch('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)',{headers});if(!list.ok)throw new Error('Drive list failed: '+list.status);const j=await list.json();const f=(j.files||[]).find(x=>x.name==='CONCEPT_DESIGN_CRM_AutoBackup.json');if(f)fileId=f.id;}if(fileId){const get=await fetch('https://www.googleapis.com/drive/v3/files/'+fileId+'?alt=media',{headers});if(!get.ok)throw new Error('Drive download failed: '+get.status);const remote=await get.json();const lr=mergeLeads(S.leads,Array.isArray(remote.leads)?remote.leads:[]);const or=mergeOrders(S.orders,Array.isArray(remote.orders)?remote.orders:[]);S.leads=lr.list;S.orders=or.list;['contractors','materialShops','teamMembers','staffMembers','expenses'].forEach(k=>{const m=new Map((S[k]||[]).map(x=>[x.id,x]));(Array.isArray(remote[k])?remote[k]:[]).forEach(x=>{if(!x||!x.id)return;const old=m.get(x.id);if(!old||(+x.updatedAt||0)>(+old.updatedAt||0))m.set(x.id,x);});S[k]=Array.from(m.values());});S.leadSeq=Math.max(S.leadSeq||1,Number(remote.leadSeq)||1);S.orderSeq=Math.max(S.orderSeq||1,Number(remote.orderSeq)||1);S.contractorSeq=Math.max(S.contractorSeq||1,Number(remote.contractorSeq)||1);S.shopSeq=Math.max(S.shopSeq||1,Number(remote.shopSeq)||1);S.driveFileId=fileId;}const payload={v:3,exportedAt:new Date().toISOString(),...S};const blob=new Blob([JSON.stringify(payload)],{type:'application/json'});let res;if(fileId){res=await fetch('https://www.googleapis.com/upload/drive/v3/files/'+fileId+'?uploadType=media',{method:'PATCH',headers:Object.assign({},headers,{'Content-Type':'application/json'}),body:blob});}else{const meta={name:'CONCEPT_DESIGN_CRM_AutoBackup.json',mimeType:'application/json',parents:['appDataFolder']};const form=new FormData();form.append('metadata',new Blob([JSON.stringify(meta)],{type:'application/json'}));form.append('file',blob);res=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers,body:form});}if(!res.ok)throw new Error('Drive upload failed: '+res.status);const out=await res.json().catch(()=>({}));if(out.id)S.driveFileId=out.id;try{localStorage.setItem(STORE_KEY,JSON.stringify(S));}catch(e){}window.fpDriveAuto=true;setDriveStatus('Drive sync complete: '+new Date().toLocaleString(),'good');if(manual){render();toast('Google Drive backup merged and synced');}}catch(e){setDriveStatus(e.message+' — reconnect if token expired','warn');if(manual)toast('Drive sync failed');}finally{window.fpDriveSyncBusy=false;}}
   window.connectDrive=connectDrive;window.disconnectDrive=disconnectDrive;window.driveSyncNow=driveSyncNow;
 
   // Version 3 export/import/merge. Keep existing records unless fresh user chooses Clear All.
-  downloadJSON=function(){const payload={v:3,exportedAt:new Date().toISOString(),...S};dlFile(JSON.stringify(payload,null,2),`CONSEPT_DESIGN_CRM_Data_${todayStr()}.json`,'application/json');toast('Full CRM backup downloaded');};
+  downloadJSON=function(){const payload={v:3,exportedAt:new Date().toISOString(),...S};dlFile(JSON.stringify(payload,null,2),`CONCEPT_DESIGN_CRM_Data_${todayStr()}.json`,'application/json');toast('Full CRM backup downloaded');};
   uploadJSON=function(ev){const f=ev.target.files&&ev.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d||typeof d!=='object')throw new Error();const lr=mergeLeads(S.leads,Array.isArray(d.leads)?d.leads:[]);const or=mergeOrders(S.orders,Array.isArray(d.orders)?d.orders:[]);S.leads=lr.list;S.orders=or.list;['contractors','materialShops','teamMembers','staffMembers','expenses'].forEach(k=>{const m=new Map((S[k]||[]).map(x=>[x.id,x]));(Array.isArray(d[k])?d[k]:[]).forEach(x=>{if(!x||!x.id)return;const old=m.get(x.id);if(!old||(+x.updatedAt||0)>(+old.updatedAt||0))m.set(x.id,x);});S[k]=Array.from(m.values());});['company','subtitle','officeAddr','me','shift','fuelBudget','lang','engineer','weeklyGoal'].forEach(k=>{if(d[k]!==undefined)S[k]=d[k];});S.contractorSeq=Math.max(S.contractorSeq,...S.contractors.map(x=>parseInt((x.id||'').split('-')[1])||0))+1;S.shopSeq=Math.max(S.shopSeq,...S.materialShops.map(x=>parseInt((x.id||'').split('-')[1])||0))+1;save();render();toast('Backup imported and merged');}catch(e){toast('Invalid or unsupported backup file');}ev.target.value='';};r.readAsText(f);};
   // Pure-JS minimal XLSX writer: OOXML parts packed into a stored ZIP archive.
   function crc32(bytes){let c=-1;for(let i=0;i<bytes.length;i++){c^=bytes[i];for(let k=0;k<8;k++)c=(c>>>1)^((c&1)?0xEDB88320:0);}return(c^-1)>>>0;}
@@ -2406,8 +2425,8 @@ function clearAll() {
   function xmlEsc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');}
   function colName(n){let s='';while(n){let r=(n-1)%26;s=String.fromCharCode(65+r)+s;n=Math.floor((n-1)/26);}return s;}
   function sheetXml(rows){let max=rows.reduce((m,r)=>Math.max(m,r.length),0);let out='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>';for(let c=1;c<=max;c++)out+=`<col min="${c}" max="${c}" width="${c===1?18:20}" customWidth="1"/>`;out+='</cols><sheetData>';rows.forEach((r,ri)=>{out+=`<row r="${ri+1}">`;r.forEach((v,ci)=>{const ref=colName(ci+1)+(ri+1);if(v&&typeof v==='object'&&v.formula){out+=`<c r="${ref}" s="${ri===0?1:2}"><f>${xmlEsc(v.formula)}</f><v>${Number(v.value)||0}</v></c>`;}else if(typeof v==='number'){out+=`<c r="${ref}" s="${ri===0?1:2}" t="n"><v>${Number.isFinite(v)?v:0}</v></c>`;}else{out+=`<c r="${ref}" s="${ri===0?1:0}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;}});out+='</row>';});return out+'</sheetData><autoFilter ref="A1:'+colName(max)+Math.max(1,rows.length)+'"/><pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/></worksheet>';}
-  function buildWorkbook(){const p=document.getElementById('reportPeriod')?.value||'daily',d=document.getElementById('reportDate')?.value||todayStr(),x=reportData(p,d);const leadRows=[['Lead ID','Date','Name','Phone','Area','Plot Size','Status','Next Step','Next Date','Fuel ₹','Timeline History']];x.leads.forEach(l=>leadRows.push([l.code,l.date,l.name,l.phone,l.area,l.plot,STATUS_LABELS[l.status]||l.status,l.nextType,l.nextDate,Number(l.fuel)||0,(l.history||[]).map(h=>`${h.date} ${h.time||''} ${h.kind}: ${h.text} (${h.by})`).join(' | ')]));const act=[['Date','Time','Lead ID','Lead Name','Phone','Activity Type','Comment Text','Updated By','Next Step','Next Date','Next Time']];x.acts.forEach(a=>act.push([a.date,a.time,a.leadId,a.leadName,a.phone,a.kind,a.text,a.by,a.nextType||'',a.nextDate||'',a.nextTime||'']));const ord=[['Order ID','Client','Phone','Area','Length ft','Breadth ft','Sq Ft','Rate ₹/sq ft','Quoted Total ₹','Advance ₹','Balance Due ₹','Stage','Referral Type','Referrer Name','Referrer Phone','Referral Fee ₹','Payout Status']];x.orders.forEach(o=>{const i=ord.length;ord.push([o.code,o.client,o.phone,o.area,Number(o.l)||0,Number(o.b)||0,{formula:`E${i+1}*F${i+1}`,value:calcArea(o)},Number(o.rate)||0,{formula:`G${i+1}*H${i+1}`,value:calcTotal(o)},Number(o.adv)||0,{formula:`MAX(0,I${i+1}-J${i+1})`,value:calcBal(o)},o.stage,o.referralType||'',o.referrerName||'',o.referrerPhone||'',Number(o.referralFee)||0,o.payoutStatus||'None']);});ord.push(['TOTAL','','','','','','',{formula:'0',value:0},{formula:`SUM(I2:I${ord.length})`,value:x.total},{formula:`SUM(J2:J${ord.length})`,value:x.adv},{formula:`SUM(K2:K${ord.length})`,value:x.balance}]);const ctr=[['Contractor ID','Name','Phone','Area','Trade','Mode','Work Item','Rate ₹','Unit','Rating','Notes','Updated By','Last Updated']];S.contractors.forEach(c=>(c.rates||[]).forEach(r=>ctr.push([c.id,c.name,c.phone,c.area,c.trade,c.mode,r.item,Number(r.rate)||0,r.unit,Number(c.rating)||0,c.notes,c.updatedBy||'',new Date(c.updatedAt||Date.now()).toISOString()])));const shops=[['Shop ID','Shop Name','Owner Name','Phone','Area','Material Item','Brand / Spec','Rate ₹','Unit','Delivery / Notes','Updated By','Last Updated']];S.materialShops.forEach(s=>(s.rates||[]).forEach(r=>shops.push([s.id,s.name,s.owner,s.phone,s.area,r.item,r.spec,Number(r.rate)||0,r.unit,s.delivery,s.updatedBy||'',new Date(s.updatedAt||Date.now()).toISOString()])));const sum=[['CONSEPT DESIGN CRM — Summary'],['Report Type',p.toUpperCase()],['Date Range',x.rg.start+' to '+x.rg.end],['KPI','Value'],['New Leads',x.leads.length],['Comments / Calls Logged',x.acts.length],['Office Visits Booked',x.acts.filter(a=>a.nextType==='Office Visit'||a.kind==='Office Visit').length],['Sketches Sent',x.acts.filter(a=>a.kind==='Sketch Sent').length],['Orders Created',x.orders.length],['Confirmed Orders',x.orders.filter(o=>['Confirmed','Delivered'].includes(o.stage)).length],['Quoted Total ₹',x.total],['Advance Collected ₹',x.adv],['Balance Due ₹',x.balance],['Total Fuel ₹',x.leads.reduce((a,l)=>a+(+l.fuel||0),0)],['Total Contractors',S.contractors.length],['Total Material Shops',S.materialShops.length],[],['Lead Status','Count'],...LEAD_STATUSES.map(st=>[STATUS_LABELS[st]||st,x.leads.filter(l=>l.status===st).length])];const sheets=[['Summary',sum],['Leads & History',leadRows],['Activity Log',act],['Orders & Referrals',ord],['Contractor Rates',ctr],['Material Shop Rates',shops]];const files=[{name:'[Content_Types].xml',data:'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>'},{name:'_rels/.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},{name:'xl/workbook.xml',data:'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((s,i)=>`<sheet name="${xmlEsc(s[0])}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')+'</sheets></workbook>'},{name:'xl/_rels/workbook.xml.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')+'<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'},{name:'xl/styles.xml',data:'<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0F2942"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>'}];sheets.forEach((s,i)=>files.push({name:`xl/worksheets/sheet${i+1}.xml`,data:sheetXml(s[1])}));return {blob:zipStore(files),period:p,date:d};}
-  function exportWorkbook(){try{const w=buildWorkbook();const tag=w.period==='daily'?w.date:w.period==='weekly'?periodRange('weekly',w.date).start:w.period==='monthly'?w.date.slice(0,7):'AllTime';dlFile(w.blob,`CONSEPT_DESIGN_CRM_${w.period}_${tag}.xlsx`,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');toast('Six-sheet Excel report generated');}catch(e){console.error(e);toast('Excel export failed — see console');}}
+  function buildWorkbook(){const p=document.getElementById('reportPeriod')?.value||'daily',d=document.getElementById('reportDate')?.value||todayStr(),x=reportData(p,d);const leadRows=[['Lead ID','Date','Name','Phone','Area','Plot Size','Status','Next Step','Next Date','Fuel ₹','Timeline History']];x.leads.forEach(l=>leadRows.push([l.code,l.date,l.name,l.phone,l.area,l.plot,STATUS_LABELS[l.status]||l.status,l.nextType,l.nextDate,Number(l.fuel)||0,(l.history||[]).map(h=>`${h.date} ${h.time||''} ${h.kind}: ${h.text} (${h.by})`).join(' | ')]));const act=[['Date','Time','Lead ID','Lead Name','Phone','Activity Type','Comment Text','Updated By','Next Step','Next Date','Next Time']];x.acts.forEach(a=>act.push([a.date,a.time,a.leadId,a.leadName,a.phone,a.kind,a.text,a.by,a.nextType||'',a.nextDate||'',a.nextTime||'']));const ord=[['Order ID','Client','Phone','Area','Length ft','Breadth ft','Sq Ft','Rate ₹/sq ft','Quoted Total ₹','Advance ₹','Balance Due ₹','Stage','Referral Type','Referrer Name','Referrer Phone','Referral Fee ₹','Payout Status']];x.orders.forEach(o=>{const i=ord.length;ord.push([o.code,o.client,o.phone,o.area,Number(o.l)||0,Number(o.b)||0,{formula:`E${i+1}*F${i+1}`,value:calcArea(o)},Number(o.rate)||0,{formula:`G${i+1}*H${i+1}`,value:calcTotal(o)},Number(o.adv)||0,{formula:`MAX(0,I${i+1}-J${i+1})`,value:calcBal(o)},o.stage,o.referralType||'',o.referrerName||'',o.referrerPhone||'',Number(o.referralFee)||0,o.payoutStatus||'None']);});ord.push(['TOTAL','','','','','','',{formula:'0',value:0},{formula:`SUM(I2:I${ord.length})`,value:x.total},{formula:`SUM(J2:J${ord.length})`,value:x.adv},{formula:`SUM(K2:K${ord.length})`,value:x.balance}]);const ctr=[['Contractor ID','Name','Phone','Area','Trade','Mode','Work Item','Rate ₹','Unit','Rating','Notes','Updated By','Last Updated']];S.contractors.forEach(c=>(c.rates||[]).forEach(r=>ctr.push([c.id,c.name,c.phone,c.area,c.trade,c.mode,r.item,Number(r.rate)||0,r.unit,Number(c.rating)||0,c.notes,c.updatedBy||'',new Date(c.updatedAt||Date.now()).toISOString()])));const shops=[['Shop ID','Shop Name','Owner Name','Phone','Area','Material Item','Brand / Spec','Rate ₹','Unit','Delivery / Notes','Updated By','Last Updated']];S.materialShops.forEach(s=>(s.rates||[]).forEach(r=>shops.push([s.id,s.name,s.owner,s.phone,s.area,r.item,r.spec,Number(r.rate)||0,r.unit,s.delivery,s.updatedBy||'',new Date(s.updatedAt||Date.now()).toISOString()])));const sum=[['CONCEPT DESIGN CRM — Summary'],['Report Type',p.toUpperCase()],['Date Range',x.rg.start+' to '+x.rg.end],['KPI','Value'],['New Leads',x.leads.length],['Comments / Calls Logged',x.acts.length],['Office Visits Booked',x.acts.filter(a=>a.nextType==='Office Visit'||a.kind==='Office Visit').length],['Sketches Sent',x.acts.filter(a=>a.kind==='Sketch Sent').length],['Orders Created',x.orders.length],['Confirmed Orders',x.orders.filter(o=>['Confirmed','Delivered'].includes(o.stage)).length],['Quoted Total ₹',x.total],['Advance Collected ₹',x.adv],['Balance Due ₹',x.balance],['Total Fuel ₹',x.leads.reduce((a,l)=>a+(+l.fuel||0),0)],['Total Contractors',S.contractors.length],['Total Material Shops',S.materialShops.length],[],['Lead Status','Count'],...LEAD_STATUSES.map(st=>[STATUS_LABELS[st]||st,x.leads.filter(l=>l.status===st).length])];const sheets=[['Summary',sum],['Leads & History',leadRows],['Activity Log',act],['Orders & Referrals',ord],['Contractor Rates',ctr],['Material Shop Rates',shops]];const files=[{name:'[Content_Types].xml',data:'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>'},{name:'_rels/.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},{name:'xl/workbook.xml',data:'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((s,i)=>`<sheet name="${xmlEsc(s[0])}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')+'</sheets></workbook>'},{name:'xl/_rels/workbook.xml.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')+'<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'},{name:'xl/styles.xml',data:'<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0F2942"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>'}];sheets.forEach((s,i)=>files.push({name:`xl/worksheets/sheet${i+1}.xml`,data:sheetXml(s[1])}));return {blob:zipStore(files),period:p,date:d};}
+  function exportWorkbook(){try{const w=buildWorkbook();const tag=w.period==='daily'?w.date:w.period==='weekly'?periodRange('weekly',w.date).start:w.period==='monthly'?w.date.slice(0,7):'AllTime';dlFile(w.blob,`CONCEPT_DESIGN_CRM_${w.period}_${tag}.xlsx`,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');toast('Six-sheet Excel report generated');}catch(e){console.error(e);toast('Excel export failed — see console');}}
   window.exportWorkbook=exportWorkbook;
   // extend order records with referral and lead source fields; existing order modal stays backward compatible.
   const oldOpenOrderModal=openOrderModal;
@@ -2419,20 +2438,20 @@ function clearAll() {
   // Full JSON sharing: package every CRM collection, including lead histories, orders,
   // contractor rates, shop rates, engineers and architects, into one .json attachment.
   window.downloadJSON=function(){
-    const payload={format:'CONSEPTDESIGNCRM',version:3,exportedAt:new Date().toISOString(),...S};
-    dlFile(JSON.stringify(payload,null,2),`CONSEPT_DESIGN_CRM_FULL_Backup_${todayStr()}.json`,'application/json');
+    const payload={format:'CONCEPTDESIGNCRM',version:3,exportedAt:new Date().toISOString(),...S};
+    dlFile(JSON.stringify(payload,null,2),`CONCEPT_DESIGN_CRM_FULL_Backup_${todayStr()}.json`,'application/json');
     toast('Complete CRM backup exported');
   };
   window.shareFullBackupWhatsApp=async function(){
-    const payload={format:'CONSEPTDESIGNCRM',version:3,exportedAt:new Date().toISOString(),...S};
+    const payload={format:'CONCEPTDESIGNCRM',version:3,exportedAt:new Date().toISOString(),...S};
     const blob=new Blob([JSON.stringify(payload,null,2)],{type:'application/json'});
-    const file=new File([blob],`CONSEPT_DESIGN_CRM_FULL_Backup_${todayStr()}.json`,{type:'application/json'});
-    const note=`CONSEPT DESIGN CRM — complete data backup. Includes all leads and comment history, orders and referrals, contractors and rates, material shops and rates, engineers and architects, and all staff members.`;
+    const file=new File([blob],`CONCEPT_DESIGN_CRM_FULL_Backup_${todayStr()}.json`,{type:'application/json'});
+    const note=`CONCEPT DESIGN CRM — complete data backup. Includes all leads and comment history, orders and referrals, contractors and rates, material shops and rates, engineers and architects, and all staff members.`;
     try{
-      if(navigator.share && (!navigator.canShare || navigator.canShare({files:[file]}))){await navigator.share({title:'CONSEPT DESIGN CRM Full Backup',text:note,files:[file]});toast('Choose WhatsApp to send the complete JSON backup');return;}
+      if(navigator.share && (!navigator.canShare || navigator.canShare({files:[file]}))){await navigator.share({title:'CONCEPT DESIGN CRM Full Backup',text:note,files:[file]});toast('Choose WhatsApp to send the complete JSON backup');return;}
     }catch(e){if(e && e.name==='AbortError')return;}
     window.downloadJSON();
-    const url='https://wa.me/?text='+encodeURIComponent(note+' Attach the downloaded CONSEPT_DESIGN_CRM_FULL_Backup JSON file before sending.');
+    const url='https://wa.me/?text='+encodeURIComponent(note+' Attach the downloaded CONCEPT_DESIGN_CRM_FULL_Backup JSON file before sending.');
     window.open(url,'_blank','noopener');
     toast('JSON downloaded; attach it in WhatsApp');
   };
@@ -2468,7 +2487,7 @@ function clearAll() {
   window.deleteExpense=function(id){const x=(S.expenses||[]).find(v=>v.id===id);ask('Delete Expense',`Delete expense “${x?.title||''}”?`,'Delete',()=>{S.expenses=(S.expenses||[]).filter(v=>v.id!==id);save();render();toast('Expense deleted');});};
   // Share the complete backup as readable JSON text (not a file attachment).
   window.shareFullBackupWhatsApp=function(){
-    const payload={format:'CONSEPTDESIGNCRM',version:3,exportedAt:new Date().toISOString(),...S};
+    const payload={format:'CONCEPTDESIGNCRM',version:3,exportedAt:new Date().toISOString(),...S};
     const code=JSON.stringify(payload,null,2);
     openModal('Share Full JSON Backup',
       `<p class="c-sub" style="margin-bottom:10px">This is the complete backup as plain JSON code. Copy it, then paste it into WhatsApp. It includes leads and histories, orders, contractors, shops, engineers, architects, staff and expenses.</p><textarea class="inp" id="fullJsonCode" rows="14" style="width:100%;font-family:monospace;font-size:11px;white-space:pre;" readonly>${esc(code)}</textarea><div class="muted-small" style="margin-top:6px">${code.length.toLocaleString()} characters • Keep the complete code together when sharing.</div>`,
@@ -2483,10 +2502,10 @@ function clearAll() {
     const el=document.getElementById('fullJsonCode');if(!el)return;
     const code=el.value;
     // Short backups can be placed directly in the WhatsApp message URL.
-    if(code.length<=5000){window.open('https://wa.me/?text='+encodeURIComponent('CONSEPT DESIGN CRM — Full JSON Backup\n\n'+code),'_blank','noopener');return;}
+    if(code.length<=5000){window.open('https://wa.me/?text='+encodeURIComponent('CONCEPT DESIGN CRM — Full JSON Backup\n\n'+code),'_blank','noopener');return;}
     // Large backups are copied as text first; WhatsApp is opened for pasting.
     await window.copyFullJsonCode();
-    window.open('https://wa.me/?text='+encodeURIComponent('CONSEPT DESIGN CRM — Full JSON Backup. The complete JSON code is copied. Please paste it here.'),'_blank','noopener');
+    window.open('https://wa.me/?text='+encodeURIComponent('CONCEPT DESIGN CRM — Full JSON Backup. The complete JSON code is copied. Please paste it here.'),'_blank','noopener');
     toast('Paste the copied JSON code into WhatsApp');
   };
   // clear all also clears new directory collections.
