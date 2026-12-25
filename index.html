@@ -2519,6 +2519,196 @@ function clearAll() {
   save();
 })();
 
+
+// ================================================================
+// GOOGLE SHEETS CLOUD SYNC — keeps the existing CRM UI and modules
+// ================================================================
+(function () {
+  const CRM_CLOUD_URL = 'https://script.google.com/macros/s/AKfycbwcVh2RBagOzWFvAAyK1KUFeS9jbS3a0SQLeDwHsOMCYyOsqY4lSSkEXAN6NPcZMPk7Mg/exec';
+  const CRM_CLOUD_ORIGIN = 'https://siddiquisaud1-create.github.io';
+  let cloudVersion = 0;
+  let cloudReady = false;
+  let cloudBusy = false;
+  let cloudTimer = null;
+  let cloudFrame = null;
+  let cloudSavePending = false;
+  let applyingCloud = false;
+
+  function cloudStatus(message, good) {
+    const pill = document.querySelector('.save-pill');
+    if (!pill) return;
+    pill.innerHTML = '<span class="save-dot" style="background:' + (good ? '#16a34a' : '#d97706') + '"></span><span>' + message + '</span>';
+    pill.title = message;
+  }
+
+  function hasCrmRecords(state) {
+    if (!state || typeof state !== 'object') return false;
+    return ['leads','orders','contractors','materialShops','teamMembers','staffMembers','expenses']
+      .some(k => Array.isArray(state[k]) && state[k].length > 0);
+  }
+
+  function mergeCollection(localList, remoteList) {
+    const map = new Map();
+    (Array.isArray(remoteList) ? remoteList : []).forEach(item => {
+      if (item && item.id) map.set(item.id, item);
+    });
+    (Array.isArray(localList) ? localList : []).forEach(item => {
+      if (!item || !item.id) return;
+      const old = map.get(item.id);
+      if (!old || (Number(item.updatedAt) || 0) > (Number(old.updatedAt) || 0)) {
+        map.set(item.id, item);
+      }
+    });
+    return Array.from(map.values());
+  }
+
+  function mergeStates(localState, remoteState) {
+    const merged = Object.assign({}, localState || {}, remoteState || {});
+    ['leads','orders','contractors','materialShops','teamMembers','staffMembers','expenses']
+      .forEach(k => { merged[k] = mergeCollection(localState && localState[k], remoteState && remoteState[k]); });
+    ['leadSeq','orderSeq','contractorSeq','shopSeq']
+      .forEach(k => { merged[k] = Math.max(Number(localState && localState[k]) || 1, Number(remoteState && remoteState[k]) || 1); });
+    return merged;
+  }
+
+  function ensureCloudFrame() {
+    if (cloudFrame) return cloudFrame;
+    cloudFrame = document.createElement('iframe');
+    cloudFrame.name = 'conceptDesignCrmCloudFrame';
+    cloudFrame.style.display = 'none';
+    cloudFrame.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(cloudFrame);
+    return cloudFrame;
+  }
+
+  function sendCloudSave() {
+    if (!cloudReady || cloudBusy) { cloudSavePending = true; return; }
+    cloudBusy = true;
+    cloudSavePending = false;
+    cloudStatus('Saving to Google Sheets…', false);
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = CRM_CLOUD_URL;
+    form.target = ensureCloudFrame().name;
+    form.style.display = 'none';
+    const payload = {
+      action: 'save',
+      state: S,
+      baseVersion: cloudVersion
+    };
+    const input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = 'payload';
+    input.value = JSON.stringify(payload);
+    form.appendChild(input);
+    document.body.appendChild(form);
+    form.submit();
+    setTimeout(() => form.remove(), 2000);
+    setTimeout(() => {
+      if (cloudBusy) {
+        cloudBusy = false;
+        cloudStatus('Cloud save not confirmed — check Apps Script deployment', false);
+      }
+    }, 20000);
+  }
+
+  function scheduleCloudSave() {
+    if (!cloudReady) { cloudSavePending = true; return; }
+    clearTimeout(cloudTimer);
+    cloudTimer = setTimeout(sendCloudSave, 1200);
+  }
+
+  window.addEventListener('message', function (event) {
+    if (event.origin !== 'https://script.google.com' && event.origin !== 'https://script.googleusercontent.com') return;
+    const data = event.data;
+    if (!data || data.source !== 'CONSEPT_CRM_SHEETS') return;
+    cloudBusy = false;
+    if (data.ok) {
+      cloudVersion = Number(data.version) || cloudVersion;
+      cloudStatus('Google Sheets • Saved', true);
+      if (cloudSavePending) scheduleCloudSave();
+    } else {
+      cloudStatus('Cloud save failed: ' + (data.error || 'Unknown error'), false);
+      if (data.conflict) cloudLoad();
+    }
+  });
+
+  function cloudLoad() {
+    cloudStatus('Connecting to Google Sheets…', false);
+    const callback = 'crmCloudCallback_' + Date.now();
+    const script = document.createElement('script');
+    let finished = false;
+    const timeout = setTimeout(() => {
+      if (finished) return;
+      finished = true;
+      delete window[callback];
+      script.remove();
+      cloudStatus('Offline • Saved on Device (cloud connection failed)', false);
+    }, 20000);
+
+    window[callback] = function (result) {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      script.remove();
+      delete window[callback];
+      if (!result || !result.ok) {
+        cloudStatus('Google Sheets error: ' + ((result && result.error) || 'Unable to load'), false);
+        return;
+      }
+
+      cloudVersion = Number(result.version) || 0;
+      const localState = JSON.parse(JSON.stringify(S));
+      const remoteState = result.state && typeof result.state === 'object' ? result.state : {};
+
+      if (!hasCrmRecords(remoteState) && hasCrmRecords(localState)) {
+        cloudReady = true;
+        cloudStatus('Uploading existing device records…', false);
+        scheduleCloudSave();
+        return;
+      }
+
+      applyingCloud = true;
+      S = mergeStates(localState, remoteState);
+      try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch (e) {}
+      applyingCloud = false;
+      cloudReady = true;
+      render();
+      cloudStatus('Google Sheets • Connected', true);
+
+      if (JSON.stringify(S) !== JSON.stringify(remoteState)) scheduleCloudSave();
+      else if (cloudSavePending) scheduleCloudSave();
+    };
+
+    script.onerror = function () {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timeout);
+      delete window[callback];
+      script.remove();
+      cloudStatus('Offline • Saved on Device (cloud connection failed)', false);
+    };
+    script.src = CRM_CLOUD_URL + '?action=load&callback=' + callback + '&_=' + Date.now();
+    document.head.appendChild(script);
+  }
+
+  const saveBeforeCloud = save;
+  save = function () {
+    saveBeforeCloud();
+    if (!applyingCloud) scheduleCloudSave();
+  };
+
+  window.crmCloudSyncNow = function () {
+    if (!cloudReady) cloudLoad();
+    else sendCloudSave();
+  };
+  window.crmCloudLoad = cloudLoad;
+
+  // Load shared records after the page has rendered, preserving local records.
+  setTimeout(cloudLoad, 700);
+})();
+
+
 render();
 </script>
 </body>
