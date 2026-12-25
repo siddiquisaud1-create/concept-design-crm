@@ -522,7 +522,7 @@
     </div>
     <nav class="sb-nav" id="sbNav"></nav>
     <div class="sb-foot">
-      <div class="save-pill"><span class="save-dot"></span><span>Checking Google Sheets connection…</span></div>
+      <div class="save-pill"><span class="save-dot"></span><span>Offline • Saved on Device</span></div>
       
     </div>
   </aside>
@@ -700,7 +700,61 @@ function calcArea(o) {
   return L > 0 && B > 0 ? Math.round(L * B * 100) / 100 : 0;
 }
 function calcTotal(o) { return Math.round(calcArea(o) * (parseFloat(o.rate) || 0)); }
-function calcBal(o) { return Math.max(0, calcTotal(o) - (parseFloat(o.adv) || 0)); }
+function calcBal(o) { return o.stage === 'Cancelled' ? 0 : Math.max(0, calcTotal(o) - (parseFloat(o.adv) || 0)); }
+function calcValue(o) { return o.stage === 'Cancelled' ? 0 : calcTotal(o); }
+
+// ===== REFERRALS & CLIENT EARNINGS =====
+function phoneKey(p) { const d = String(p || '').replace(/\D/g, ''); return d.length >= 10 ? d.slice(-10) : d; }
+function nameKey(n) { return String(n || '').trim().toLowerCase().replace(/\s+/g, ' '); }
+function refFee(o) { return Number(o.referralFee) || 0; }
+function feePaid(o) { return o.payoutStatus === 'Paid' ? refFee(o) : 0; }
+function feeDue(o) { return o.payoutStatus !== 'Paid' && o.stage !== 'Cancelled' ? refFee(o) : 0; }
+// Same person = same phone. A name without a phone joins the only phone saved under that name.
+function makeGrouper(people) {
+  const byName = {};
+  people.forEach(p => { const n = nameKey(p.name), ph = phoneKey(p.phone); if (n && ph) (byName[n] = byName[n] || new Set()).add(ph); });
+  return p => {
+    const n = nameKey(p.name);
+    const ph = phoneKey(p.phone) || (byName[n] && byName[n].size === 1 ? [...byName[n]][0] : '');
+    return ph ? 'p:' + ph : (n ? 'n:' + n : '');
+  };
+}
+function referrerRows() {
+  const orderRef = o => ({ name: o.referrerName, phone: o.referrerPhone });
+  const leadRef = l => ({ name: l.referredBy, phone: l.referredPhone });
+  const key = makeGrouper(S.orders.map(orderRef).concat(S.leads.map(leadRef)));
+  const map = new Map();
+  const get = p => {
+    const k = key(p); if (!k) return null;
+    if (!map.has(k)) map.set(k, { name: '', phone: '', leads: new Set(), projects: 0, value: 0, earned: 0, paid: 0, due: 0, orders: [] });
+    const r = map.get(k); r.name = r.name || p.name || ''; r.phone = r.phone || p.phone || ''; return r;
+  };
+  S.leads.forEach(l => { const r = get(leadRef(l)); if (r) r.leads.add(l.id); });
+  S.orders.forEach(o => {
+    const r = get(orderRef(o)); if (!r) return;
+    if (o.sourceLeadId) r.leads.add(o.sourceLeadId);
+    r.orders.push(o);
+    if (o.stage !== 'Cancelled') r.projects++;
+    r.value += calcValue(o); r.paid += feePaid(o); r.due += feeDue(o); r.earned += feePaid(o) + feeDue(o);
+  });
+  return [...map.values()].sort((a, b) => b.value - a.value || b.leads.size - a.leads.size);
+}
+function clientRows() {
+  const person = o => {
+    const l = S.leads.find(x => x.id === o.sourceLeadId);
+    return { name: o.client, phone: o.phone || (l && l.phone) || '' };
+  };
+  const key = makeGrouper(S.orders.map(person));
+  const map = new Map();
+  S.orders.forEach(o => {
+    const p = person(o), k = key(p) || o.id;
+    if (!map.has(k)) map.set(k, { name: p.name, phone: p.phone, projects: 0, value: 0, received: 0, pending: 0, orders: [] });
+    const r = map.get(k); r.orders.push(o);
+    if (o.stage !== 'Cancelled') r.projects++;
+    r.value += calcValue(o); r.received += Number(o.adv) || 0; r.pending += calcBal(o);
+  });
+  return [...map.values()].sort((a, b) => b.pending - a.pending || b.value - a.value);
+}
 
 // =========================================================================
 // STATE & BACKWARD-COMPATIBLE MIGRATION
@@ -826,106 +880,9 @@ let fType = '';
 let pendingAsk = null;
 let selectedLogKind = 'Phone Call';
 
-// Local-first storage with revision-checked Google Sheets cloud sync.
-const CRM_CLOUD_URL = 'https://script.google.com/macros/s/AKfycbwcVh2RBagOzWFvAAyK1KUFeS9jbS3a0SQLeDwHsOMCYyOsqY4lSSkEXAN6NPcZMPk7Mg/exec';
-let crmCloudReady = false, crmCloudVersion = 0, crmCloudBusy = false, crmCloudDirty = false, crmCloudTimer = null;
-let crmCloudFrame = null, crmCloudForm = null;
-function crmCloudStatus(message) {
-  const el = document.getElementById('toast');
-  if (el) { el.textContent = message; el.classList.add('show'); clearTimeout(crmCloudStatus._t); crmCloudStatus._t = setTimeout(() => el.classList.remove('show'), 3200); }
-  const pill = document.querySelector('.save-pill span:last-child');
-  const dot = document.querySelector('.save-pill .save-dot');
-  if (pill) pill.textContent = message.includes('Connected to Google Sheets') || message.includes('Cloud saved successfully') ? 'Connected • Google Sheets' : message.includes('Cloud save failed') || message.includes('Offline mode') || message.includes('conflict') ? 'Offline • Saved on Device' : 'Syncing to Google Sheets…';
-  if (dot) dot.style.background = pill && pill.textContent.startsWith('Connected') ? '#4ADE80' : '#F59E0B';
-  console.info('[CRM cloud]', message);
-}
-function crmEnsurePostFrame() {
-  if (crmCloudFrame) return;
-  crmCloudFrame = document.createElement('iframe');
-  crmCloudFrame.name = 'crmCloudPostFrame'; crmCloudFrame.style.display = 'none';
-  document.body.appendChild(crmCloudFrame);
-  crmCloudForm = document.createElement('form');
-  crmCloudForm.method = 'POST'; crmCloudForm.action = CRM_CLOUD_URL; crmCloudForm.target = crmCloudFrame.name;
-  const field = document.createElement('input'); field.type = 'hidden'; field.name = 'payload';
-  crmCloudForm.appendChild(field); document.body.appendChild(crmCloudForm);
-}
-window.addEventListener('message', function(event) {
-  const d = event.data;
-  if (!d || d.source !== 'CONSEPT_CRM_SHEETS') return;
-  crmCloudBusy = false;
-  if (!d.ok) {
-    if (d.conflict) {
-      crmCloudReady = false;
-      crmCloudStatus('Cloud conflict: another user saved changes. Reload this page before editing further.');
-    } else crmCloudStatus('Cloud save failed: ' + (d.error || 'Unknown error'));
-    return;
-  }
-  crmCloudVersion = Number(d.version) || crmCloudVersion + 1;
-  if (crmCloudDirty) crmCloudSchedule();
-  else crmCloudStatus('Cloud saved successfully');
-});
-function crmCloudSchedule() {
-  if (!crmCloudReady) return;
-  crmCloudDirty = true; clearTimeout(crmCloudTimer);
-  crmCloudTimer = setTimeout(crmCloudSave, 1100);
-}
-function crmCloudSave() {
-  if (!crmCloudReady || crmCloudBusy || !crmCloudDirty) return;
-  crmCloudBusy = true; crmCloudDirty = false;
-  try {
-    crmEnsurePostFrame();
-    crmCloudForm.querySelector('input[name="payload"]').value = JSON.stringify({action:'save', state:S, baseVersion:crmCloudVersion});
-    crmCloudForm.submit();
-  } catch (e) { crmCloudBusy = false; crmCloudDirty = true; crmCloudStatus('Cloud save could not start: ' + e.message); }
-}
-function crmCloudLoad() {
-  return new Promise((resolve, reject) => {
-    const cb = 'crmCloudLoadCallback_' + Date.now();
-    const script = document.createElement('script');
-    const timer = setTimeout(() => { cleanup(); reject(new Error('Cloud connection timed out')); }, 15000);
-    function cleanup(){ clearTimeout(timer); delete window[cb]; script.remove(); }
-    window[cb] = data => { cleanup(); if (!data || !data.ok) reject(new Error(data && data.error || 'Cloud verification failed')); else resolve(data); };
-    script.onerror = () => { cleanup(); reject(new Error('Could not connect to Google Sheets')); };
-    script.src = CRM_CLOUD_URL + '?action=load&callback=' + cb;
-    document.head.appendChild(script);
-  });
-}
-function crmHasSavedRecords(state) {
-  if (!state || typeof state !== 'object') return false;
-  const collections = ['leads','orders','contractors','materialShops','teamMembers','staffMembers','expenses'];
-  return collections.some(key => Array.isArray(state[key]) && state[key].length > 0);
-}
-async function crmCloudStart() {
-  try {
-    const remote = await crmCloudLoad();
-    crmCloudVersion = Number(remote.version) || 0;
-    const remoteHasRecords = crmHasSavedRecords(remote.state);
-    const localHasRecords = crmHasSavedRecords(S);
-
-    // Do not replace useful browser data with an empty first-time cloud record.
-    if (remoteHasRecords) {
-      S = Object.assign(freshState(), remote.state);
-      try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); } catch(e) {}
-    }
-
-    crmCloudReady = true;
-    if (!remoteHasRecords && localHasRecords) {
-      crmCloudDirty = true;
-      crmCloudSave();
-      crmCloudStatus('Uploading existing device data to Google Sheets…');
-    } else {
-      crmCloudStatus('Connected to Google Sheets as ' + (remote.email || 'authorised user'));
-    }
-  } catch (e) {
-    crmCloudReady = false;
-    crmCloudStatus('Offline mode — cloud not connected: ' + e.message);
-  }
-  render();
-}
 function save() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(S)); }
   catch (e) { toast('Storage blocked — download backup JSON'); }
-  crmCloudSchedule();
 }
 function toast(m) {
   const el = document.getElementById('toast');
@@ -1166,7 +1123,7 @@ function viewDashboard() {
   const won = S.orders.filter(o => o.stage === 'Confirmed' || o.stage === 'Delivered').length;
   const due = dueFollowUpCount();
   const fuel = S.leads.reduce((a, l) => a + (Number(l.fuel) || 0), 0);
-  const quoted = S.orders.reduce((a, o) => a + calcTotal(o), 0);
+  const quoted = S.orders.reduce((a, o) => a + calcValue(o), 0);
   const adv = S.orders.reduce((a, o) => a + (Number(o.adv) || 0), 0);
   const bal = S.orders.reduce((a, o) => a + calcBal(o), 0);
 
@@ -1265,6 +1222,8 @@ function viewDashboard() {
         <div class="srow"><span>Quoted Pipeline Value</span><strong>${inr(quoted)}</strong></div>
         <div class="srow"><span>Advance Collected</span><strong style="color:#166534;">${inr(adv)}</strong></div>
         <div class="srow"><span>Balance Due</span><strong style="color:#9A3412;">${inr(bal)}</strong></div>
+        <div class="srow"><span>Referral Fee Pending</span><strong style="color:#9A3412;">${inr(S.orders.reduce((a, o) => a + feeDue(o), 0))}</strong></div>
+        <div class="srow"><span>Referrals &amp; client dues</span><button class="btn btn-soft btn-xs" onclick="go('referrals')">View details</button></div>
         <div class="srow"><span>Total Fuel Logged</span><strong>${inr(fuel)}</strong></div>
         <div class="srow"><span>Fuel Budget Remaining</span><strong style="color:${S.fuelBudget - fuel < 0 ? '#991B1B' : '#166534'};">${inr(S.fuelBudget - fuel)}</strong></div>
         ${team.length > 0 ? `<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line);">
@@ -1473,7 +1432,8 @@ function quickClearNext(id) {
 // VIEW 4: CLIENTS & ORDERS
 // =========================================================================
 function viewOrders() {
-  const totQ = S.orders.reduce((a, o) => a + calcTotal(o), 0);
+  const totQ = S.orders.reduce((a, o) => a + calcValue(o), 0);
+  const totR = S.orders.reduce((a, o) => a + feeDue(o), 0);
   const totA = S.orders.reduce((a, o) => a + (Number(o.adv) || 0), 0);
   const totB = S.orders.reduce((a, o) => a + calcBal(o), 0);
 
@@ -1483,6 +1443,7 @@ function viewOrders() {
       <div class="kpi green"><div class="kpi-lbl">Advance Paid</div><div class="kpi-val" style="font-size:20px;">${inr(totA)}</div></div>
       <div class="kpi hot"><div class="kpi-lbl">Balance Due</div><div class="kpi-val" style="font-size:20px;">${inr(totB)}</div></div>
     </div>
+    <div class="card"><div class="srow"><span>Referral fee pending: <strong>${inr(totR)}</strong></span><button class="btn btn-soft btn-sm no-print" onclick="go('referrals')">Referrals &amp; Earnings</button></div></div>
 
     <div class="c-head">
       <div class="seg no-print">
@@ -1509,6 +1470,7 @@ function viewOrders() {
             <div><strong>Total:</strong> <strong style="color:var(--navy);">${inr(calcTotal(o))}</strong></div>
             <div><strong>Balance:</strong> <strong style="color:#9A3412;">${inr(calcBal(o))}</strong></div>
           </div>
+          ${o.referrerName || o.referrerPhone || refFee(o) ? `<div class="lc-next"><span>Referred by: ${esc(o.referrerName || o.referrerPhone || '-')}</span><span>Fee ${inr(refFee(o))} • ${o.payoutStatus === 'Paid' ? 'Paid' : (feeDue(o) ? 'Pending' : 'None')}</span></div>` : ''}
           ${o.note ? `<div class="lc-latest" style="cursor:default;">${esc(o.note)}</div>` : ''}
           <div class="stage-bar no-print">
             ${ORDER_STAGES.map(st => `<button class="stage-pill ${o.stage === st ? 'on' : ''}" onclick="setOrderStage('${o.id}','${st}')">${st}</button>`).join('')}
@@ -1520,7 +1482,7 @@ function viewOrders() {
           </div>
         </div>`).join('')}
     </div>` : `<div class="table-wrap"><table>
-      <thead><tr><th>ID</th><th>Client</th><th class="num">Size (ft)</th><th class="num">Sq Ft</th><th>Package</th><th class="num">Total</th><th>Stage</th><th class="num">Advance</th><th class="num">Balance</th><th>Edit</th></tr></thead>
+      <thead><tr><th>ID</th><th>Client</th><th class="num">Size (ft)</th><th class="num">Sq Ft</th><th>Package</th><th class="num">Total</th><th>Stage</th><th class="num">Advance</th><th class="num">Balance</th><th>Referred By</th><th class="num">Ref. Fee Due</th><th>Edit</th></tr></thead>
       <tbody>${S.orders.map(o => `<tr>
         <td><span class="lc-code">${esc(o.code || 'OR')}</span></td>
         <td><strong>${esc(o.client)}</strong><div class="c-sub">${esc(o.phone || '')}</div></td>
@@ -1531,9 +1493,11 @@ function viewOrders() {
         <td><span class="badge b-${o.stage}">${esc(o.stage)}</span></td>
         <td class="num">${inr(o.adv)}</td>
         <td class="num">${inr(calcBal(o))}</td>
+        <td>${esc(o.referrerName || o.referrerPhone || '-')}</td>
+        <td class="num">${inr(feeDue(o))}</td>
         <td><button class="btn btn-soft btn-xs" onclick="openOrderModal('${o.id}')">Edit</button></td>
       </tr>`).join('')}
-      <tr class="tot-row"><td colspan="5">TOTAL (${S.orders.length})</td><td class="num">${inr(totQ)}</td><td></td><td class="num">${inr(totA)}</td><td class="num">${inr(totB)}</td><td></td></tr>
+      <tr class="tot-row"><td colspan="5">TOTAL (${S.orders.length})</td><td class="num">${inr(totQ)}</td><td></td><td class="num">${inr(totA)}</td><td class="num">${inr(totB)}</td><td></td><td class="num">${inr(totR)}</td><td></td></tr>
       </tbody></table></div>`}
   `;
 }
@@ -2284,12 +2248,6 @@ function clearAll() {
 // CONCEPT DESIGN CRM v3 upgrade layer — self-contained, offline-first.
 // Google Drive REST sync is optional and requires an HTTPS-hosted origin + user's OAuth client ID.
 (function(){
-  const FRESH_FLAG='fp_pro_fresh_reset_v3';
-  if(!localStorage.getItem(FRESH_FLAG)){
-    try{localStorage.removeItem(STORE_KEY);}catch(e){}
-    S=freshState(); S.contractors=[]; S.materialShops=[]; S.contractorSeq=1; S.shopSeq=1; S.driveClientId=''; S.driveFileId='';
-    localStorage.setItem(FRESH_FLAG,'1');
-  }
   S.contractors=Array.isArray(S.contractors)?S.contractors:[];
   S.materialShops=Array.isArray(S.materialShops)?S.materialShops:[];
   S.teamMembers=Array.isArray(S.teamMembers)?S.teamMembers:[];
@@ -2367,10 +2325,10 @@ function clearAll() {
   function allShopRates(){return S.materialShops.flatMap(s=>(s.rates||[]).map(r=>Object.assign({},r,{shopId:s.id,shop:s.name,phone:s.phone,area:s.area,updatedBy:s.updatedBy||s.addedBy||''})));}
   function materialCompareHtml(items){if(!items.length)return `<div class="empty-sub">No matching material rates. Add shop rate lists to compare.</div>`;const min=Math.min(...items.map(x=>Number(x.rate)||0));return `<table class="mini-table"><thead><tr><th>Material</th><th>Brand / Spec</th><th>Shop</th><th>Area</th><th>Rate</th><th>Unit</th><th>Contact</th></tr></thead><tbody>${items.slice().sort((a,b)=>(+a.rate)-(+b.rate)).map(r=>`<tr class="${Number(r.rate)===min?'lowest':''}"><td>${esc(r.item)}</td><td>${esc(r.spec||'')}</td><td>${esc(r.shop)}</td><td>${esc(r.area||'')}</td><td>${inr(r.rate)} ${Number(r.rate)===min?'★ Lowest':''}</td><td>${esc(r.unit)}</td><td>${actionLinks(r.phone)}</td></tr>`).join('')}</tbody></table>`;}
   function renderMaterialCompare(){const q=(document.getElementById('matQuery')?.value||'').toLowerCase(),sp=(document.getElementById('matSpec')?.value||'').toLowerCase();const rows=allShopRates().filter(r=>(!q||(r.item+' '+r.spec).toLowerCase().includes(q))&&(!sp||(r.spec+' '+r.unit).toLowerCase().includes(sp)));document.getElementById('materialCompare').innerHTML=materialCompareHtml(rows);}
-  function viewReports(){return `<div class="hero"><div><div class="hero-kicker">Business Intelligence</div><div class="hero-title">Reports & Excel Export</div></div><button class="btn btn-gold" onclick="exportWorkbook()">Download Excel (.xlsx)</button></div><div class="card"><div class="fg2"><div class="fg"><label>Period</label><select class="inp" id="reportPeriod" onchange="refreshReportPreview()"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="all">All Time</option></select></div><div class="fg"><label>Reference Date</label><input class="inp" type="date" id="reportDate" value="${todayStr()}" onchange="refreshReportPreview()"></div></div><div id="reportPreview">${reportPreviewHtml('daily',todayStr())}</div><button class="btn btn-primary btn-block" style="margin-top:12px" onclick="exportWorkbook()">Download 6-Sheet Excel Report</button></div>`;}
+  function viewReports(){return `<div class="hero"><div><div class="hero-kicker">Business Intelligence</div><div class="hero-title">Reports & Excel Export</div></div><button class="btn btn-gold" onclick="exportWorkbook()">Download Excel (.xlsx)</button></div><div class="card"><div class="fg2"><div class="fg"><label>Period</label><select class="inp" id="reportPeriod" onchange="refreshReportPreview()"><option value="daily">Daily</option><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="all">All Time</option></select></div><div class="fg"><label>Reference Date</label><input class="inp" type="date" id="reportDate" value="${todayStr()}" onchange="refreshReportPreview()"></div></div><div id="reportPreview">${reportPreviewHtml('daily',todayStr())}</div><button class="btn btn-primary btn-block" style="margin-top:12px" onclick="exportWorkbook()">Download Excel Report</button></div>`;}
   function periodRange(period,date){const d=new Date((date||todayStr())+'T12:00:00');let a=new Date(d),b=new Date(d);if(period==='weekly'){const day=(d.getDay()+6)%7;a.setDate(d.getDate()-day);b.setDate(a.getDate()+5);}else if(period==='monthly'){a=new Date(d.getFullYear(),d.getMonth(),1);b=new Date(d.getFullYear(),d.getMonth()+1,0);}else if(period==='all'){a=new Date(2000,0,1);b=new Date(2100,0,1);}return {start:dateStr(a),end:dateStr(b)};}
   function dateStr(d){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
-  function reportData(period,date){const rg=periodRange(period,date);const leads=S.leads.filter(l=>l.date>=rg.start&&l.date<=rg.end);const orders=S.orders.filter(o=>(o.updatedAt?dateStr(new Date(o.updatedAt)):todayStr())>=rg.start&&(o.updatedAt?dateStr(new Date(o.updatedAt)):todayStr())<=rg.end);const acts=leads.flatMap(l=>(l.history||[]).filter(h=>h.date>=rg.start&&h.date<=rg.end).map(h=>Object.assign({leadId:l.code,leadName:l.name,phone:l.phone},h)));const total=orders.reduce((a,o)=>a+calcTotal(o),0),adv=orders.reduce((a,o)=>a+(+o.adv||0),0);return {rg,leads,orders,acts,total,adv,balance:orders.reduce((a,o)=>a+calcBal(o),0)};}
+  function reportData(period,date){const rg=periodRange(period,date);const leads=S.leads.filter(l=>l.date>=rg.start&&l.date<=rg.end);const orders=S.orders.filter(o=>(o.updatedAt?dateStr(new Date(o.updatedAt)):todayStr())>=rg.start&&(o.updatedAt?dateStr(new Date(o.updatedAt)):todayStr())<=rg.end);const acts=leads.flatMap(l=>(l.history||[]).filter(h=>h.date>=rg.start&&h.date<=rg.end).map(h=>Object.assign({leadId:l.code,leadName:l.name,phone:l.phone},h)));const total=orders.reduce((a,o)=>a+calcValue(o),0),adv=orders.reduce((a,o)=>a+(+o.adv||0),0);return {rg,leads,orders,acts,total,adv,balance:orders.reduce((a,o)=>a+calcBal(o),0)};}
   function reportPreviewHtml(p,d){const x=reportData(p,d);return `<div class="kpis" style="margin-top:14px"><div class="kpi"><div class="kpi-lbl">New Leads</div><div class="kpi-val">${x.leads.length}</div></div><div class="kpi"><div class="kpi-lbl">Activities</div><div class="kpi-val">${x.acts.length}</div></div><div class="kpi"><div class="kpi-lbl">Orders</div><div class="kpi-val">${x.orders.length}</div></div><div class="kpi gold"><div class="kpi-lbl">Quoted Total</div><div class="kpi-val">${inr(x.total)}</div></div><div class="kpi green"><div class="kpi-lbl">Advance</div><div class="kpi-val">${inr(x.adv)}</div></div><div class="kpi hot"><div class="kpi-lbl">Balance Due</div><div class="kpi-val">${inr(x.balance)}</div></div></div><div class="c-sub">Range: ${x.rg.start} to ${x.rg.end}. Includes matching lead creation dates and order update dates.</div>`;}
   function refreshReportPreview(){document.getElementById('reportPreview').innerHTML=reportPreviewHtml(document.getElementById('reportPeriod').value,document.getElementById('reportDate').value);}
   function directoryLeadOptions(kind, selected){const eligible=S.leads.filter(l=>kind==='contractor'?/mistri|contractor/i.test(l.type||''):/shop|material|cement|sand|steel|electric|plumb|hardware|tile/i.test((l.type||'')+' '+(l.shopCategory||'')));return `<div class="fg full"><label>Import details from Lead (optional)</label><select class="inp" id="${kind==='contractor'?'ct':'sh'}SourceLead" onchange="applyLeadToDirectory('${kind}',this.value)"><option value="">Choose a lead to auto-fill...</option>${eligible.map(l=>`<option value="${esc(l.id)}" ${selected===l.id?'selected':''}>${esc(l.code+' • '+(l.name||'Unnamed')+' • '+(l.phone||'No phone')+' • '+(l.area||''))}</option>`).join('')}</select><small class="muted-small">Selecting a lead fills the name, phone and area. You can still edit these details before saving.</small></div>`;}
@@ -2412,7 +2370,7 @@ function clearAll() {
   function connectDrive(){const id=document.getElementById('driveClient')?.value.trim()||S.driveClientId;if(!id){toast('Enter Google OAuth Client ID first');return;}S.driveClientId=id;save();if(location.protocol!=='https:'&&location.hostname!=='localhost'&&location.hostname!=='127.0.0.1'){toast('Drive sync needs HTTPS hosting; local file mode remains offline');setDriveStatus('Use a secure HTTPS-hosted copy to connect Google Drive.','warn');return;}const begin=()=>{try{const client=google.accounts.oauth2.initTokenClient({client_id:id,scope:'https://www.googleapis.com/auth/drive.appdata',callback:resp=>{if(resp&&resp.access_token){window.fpDriveToken=resp.access_token;window.fpDriveAuto=true;setDriveStatus('Connected — automatic sync enabled','good');driveSyncNow(true);}else{setDriveStatus('Google authorization was not completed','warn');}}});client.requestAccessToken({prompt:'consent'});}catch(e){setDriveStatus('Google sign-in could not start: '+e.message,'warn');}};if(window.google?.accounts?.oauth2){begin();return;}const script=document.createElement('script');script.src='https://accounts.google.com/gsi/client';script.async=true;script.defer=true;script.onload=begin;script.onerror=()=>setDriveStatus('Could not load Google sign-in. Check your internet connection.','warn');document.head.appendChild(script);}
   function setDriveStatus(t,cls){const e=document.getElementById('driveStatus');if(e){e.textContent=t;e.className='sync-status '+(cls||'');}}
   function disconnectDrive(){window.fpDriveToken='';window.fpDriveAuto=false;setDriveStatus('Disconnected','warn');}
-  async function driveSyncNow(manual){if(!window.fpDriveToken){toast('Connect Google Drive first');return;}if(window.fpDriveSyncBusy)return;window.fpDriveSyncBusy=true;try{const headers={Authorization:'Bearer '+window.fpDriveToken};let fileId=S.driveFileId;if(!fileId){const list=await fetch('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)',{headers});if(!list.ok)throw new Error('Drive list failed: '+list.status);const j=await list.json();const f=(j.files||[]).find(x=>x.name==='CONCEPT_DESIGN_CRM_AutoBackup.json');if(f)fileId=f.id;}if(fileId){const get=await fetch('https://www.googleapis.com/drive/v3/files/'+fileId+'?alt=media',{headers});if(!get.ok)throw new Error('Drive download failed: '+get.status);const remote=await get.json();const lr=mergeLeads(S.leads,Array.isArray(remote.leads)?remote.leads:[]);const or=mergeOrders(S.orders,Array.isArray(remote.orders)?remote.orders:[]);S.leads=lr.list;S.orders=or.list;['contractors','materialShops','teamMembers','staffMembers','expenses'].forEach(k=>{const m=new Map((S[k]||[]).map(x=>[x.id,x]));(Array.isArray(remote[k])?remote[k]:[]).forEach(x=>{if(!x||!x.id)return;const old=m.get(x.id);if(!old||(+x.updatedAt||0)>(+old.updatedAt||0))m.set(x.id,x);});S[k]=Array.from(m.values());});S.leadSeq=Math.max(S.leadSeq||1,Number(remote.leadSeq)||1);S.orderSeq=Math.max(S.orderSeq||1,Number(remote.orderSeq)||1);S.contractorSeq=Math.max(S.contractorSeq||1,Number(remote.contractorSeq)||1);S.shopSeq=Math.max(S.shopSeq||1,Number(remote.shopSeq)||1);S.driveFileId=fileId;}const payload={v:3,exportedAt:new Date().toISOString(),...S};const blob=new Blob([JSON.stringify(payload)],{type:'application/json'});let res;if(fileId){res=await fetch('https://www.googleapis.com/upload/drive/v3/files/'+fileId+'?uploadType=media',{method:'PATCH',headers:Object.assign({},headers,{'Content-Type':'application/json'}),body:blob});}else{const meta={name:'CONCEPT_DESIGN_CRM_AutoBackup.json',mimeType:'application/json',parents:['appDataFolder']};const form=new FormData();form.append('metadata',new Blob([JSON.stringify(meta)],{type:'application/json'}));form.append('file',blob);res=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers,body:form});}if(!res.ok)throw new Error('Drive upload failed: '+res.status);const out=await res.json().catch(()=>({}));if(out.id)S.driveFileId=out.id;try{localStorage.setItem(STORE_KEY,JSON.stringify(S));}catch(e){}window.fpDriveAuto=true;setDriveStatus('Drive sync complete: '+new Date().toLocaleString(),'good');if(manual){render();toast('Google Drive backup merged and synced');}}catch(e){setDriveStatus(e.message+' — reconnect if token expired','warn');if(manual)toast('Drive sync failed');}finally{window.fpDriveSyncBusy=false;}}
+  async function driveSyncNow(manual){if(!window.fpDriveToken){toast('Connect Google Drive first');return;}if(window.fpDriveSyncBusy)return;window.fpDriveSyncBusy=true;try{const headers={Authorization:'Bearer '+window.fpDriveToken};let fileId=S.driveFileId;if(!fileId){const list=await fetch('https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&fields=files(id,name)',{headers});if(!list.ok)throw new Error('Drive list failed: '+list.status);const j=await list.json();const f=(j.files||[]).find(x=>x.name==='CONCEPT_DESIGN_CRM_AutoBackup.json')||(j.files||[]).find(x=>x.name==='CON'+'SEPT_DESIGN_CRM_AutoBackup.json');if(f)fileId=f.id;}if(fileId){const get=await fetch('https://www.googleapis.com/drive/v3/files/'+fileId+'?alt=media',{headers});if(!get.ok)throw new Error('Drive download failed: '+get.status);const remote=await get.json();const lr=mergeLeads(S.leads,Array.isArray(remote.leads)?remote.leads:[]);const or=mergeOrders(S.orders,Array.isArray(remote.orders)?remote.orders:[]);S.leads=lr.list;S.orders=or.list;['contractors','materialShops','teamMembers','staffMembers','expenses'].forEach(k=>{const m=new Map((S[k]||[]).map(x=>[x.id,x]));(Array.isArray(remote[k])?remote[k]:[]).forEach(x=>{if(!x||!x.id)return;const old=m.get(x.id);if(!old||(+x.updatedAt||0)>(+old.updatedAt||0))m.set(x.id,x);});S[k]=Array.from(m.values());});S.leadSeq=Math.max(S.leadSeq||1,Number(remote.leadSeq)||1);S.orderSeq=Math.max(S.orderSeq||1,Number(remote.orderSeq)||1);S.contractorSeq=Math.max(S.contractorSeq||1,Number(remote.contractorSeq)||1);S.shopSeq=Math.max(S.shopSeq||1,Number(remote.shopSeq)||1);S.driveFileId=fileId;}const payload={v:3,exportedAt:new Date().toISOString(),...S};const blob=new Blob([JSON.stringify(payload)],{type:'application/json'});let res;if(fileId){res=await fetch('https://www.googleapis.com/upload/drive/v3/files/'+fileId+'?uploadType=media',{method:'PATCH',headers:Object.assign({},headers,{'Content-Type':'application/json'}),body:blob});}else{const meta={name:'CONCEPT_DESIGN_CRM_AutoBackup.json',mimeType:'application/json',parents:['appDataFolder']};const form=new FormData();form.append('metadata',new Blob([JSON.stringify(meta)],{type:'application/json'}));form.append('file',blob);res=await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id',{method:'POST',headers,body:form});}if(!res.ok)throw new Error('Drive upload failed: '+res.status);const out=await res.json().catch(()=>({}));if(out.id)S.driveFileId=out.id;try{localStorage.setItem(STORE_KEY,JSON.stringify(S));}catch(e){}window.fpDriveAuto=true;setDriveStatus('Drive sync complete: '+new Date().toLocaleString(),'good');if(manual){render();toast('Google Drive backup merged and synced');}}catch(e){setDriveStatus(e.message+' — reconnect if token expired','warn');if(manual)toast('Drive sync failed');}finally{window.fpDriveSyncBusy=false;}}
   window.connectDrive=connectDrive;window.disconnectDrive=disconnectDrive;window.driveSyncNow=driveSyncNow;
 
   // Version 3 export/import/merge. Keep existing records unless fresh user chooses Clear All.
@@ -2425,16 +2383,17 @@ function clearAll() {
   function xmlEsc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&apos;');}
   function colName(n){let s='';while(n){let r=(n-1)%26;s=String.fromCharCode(65+r)+s;n=Math.floor((n-1)/26);}return s;}
   function sheetXml(rows){let max=rows.reduce((m,r)=>Math.max(m,r.length),0);let out='<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><sheetFormatPr defaultRowHeight="18"/><cols>';for(let c=1;c<=max;c++)out+=`<col min="${c}" max="${c}" width="${c===1?18:20}" customWidth="1"/>`;out+='</cols><sheetData>';rows.forEach((r,ri)=>{out+=`<row r="${ri+1}">`;r.forEach((v,ci)=>{const ref=colName(ci+1)+(ri+1);if(v&&typeof v==='object'&&v.formula){out+=`<c r="${ref}" s="${ri===0?1:2}"><f>${xmlEsc(v.formula)}</f><v>${Number(v.value)||0}</v></c>`;}else if(typeof v==='number'){out+=`<c r="${ref}" s="${ri===0?1:2}" t="n"><v>${Number.isFinite(v)?v:0}</v></c>`;}else{out+=`<c r="${ref}" s="${ri===0?1:0}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(v)}</t></is></c>`;}});out+='</row>';});return out+'</sheetData><autoFilter ref="A1:'+colName(max)+Math.max(1,rows.length)+'"/><pageMargins left="0.25" right="0.25" top="0.5" bottom="0.5" header="0.2" footer="0.2"/></worksheet>';}
-  function buildWorkbook(){const p=document.getElementById('reportPeriod')?.value||'daily',d=document.getElementById('reportDate')?.value||todayStr(),x=reportData(p,d);const leadRows=[['Lead ID','Date','Name','Phone','Area','Plot Size','Status','Next Step','Next Date','Fuel ₹','Timeline History']];x.leads.forEach(l=>leadRows.push([l.code,l.date,l.name,l.phone,l.area,l.plot,STATUS_LABELS[l.status]||l.status,l.nextType,l.nextDate,Number(l.fuel)||0,(l.history||[]).map(h=>`${h.date} ${h.time||''} ${h.kind}: ${h.text} (${h.by})`).join(' | ')]));const act=[['Date','Time','Lead ID','Lead Name','Phone','Activity Type','Comment Text','Updated By','Next Step','Next Date','Next Time']];x.acts.forEach(a=>act.push([a.date,a.time,a.leadId,a.leadName,a.phone,a.kind,a.text,a.by,a.nextType||'',a.nextDate||'',a.nextTime||'']));const ord=[['Order ID','Client','Phone','Area','Length ft','Breadth ft','Sq Ft','Rate ₹/sq ft','Quoted Total ₹','Advance ₹','Balance Due ₹','Stage','Referral Type','Referrer Name','Referrer Phone','Referral Fee ₹','Payout Status']];x.orders.forEach(o=>{const i=ord.length;ord.push([o.code,o.client,o.phone,o.area,Number(o.l)||0,Number(o.b)||0,{formula:`E${i+1}*F${i+1}`,value:calcArea(o)},Number(o.rate)||0,{formula:`G${i+1}*H${i+1}`,value:calcTotal(o)},Number(o.adv)||0,{formula:`MAX(0,I${i+1}-J${i+1})`,value:calcBal(o)},o.stage,o.referralType||'',o.referrerName||'',o.referrerPhone||'',Number(o.referralFee)||0,o.payoutStatus||'None']);});ord.push(['TOTAL','','','','','','',{formula:'0',value:0},{formula:`SUM(I2:I${ord.length})`,value:x.total},{formula:`SUM(J2:J${ord.length})`,value:x.adv},{formula:`SUM(K2:K${ord.length})`,value:x.balance}]);const ctr=[['Contractor ID','Name','Phone','Area','Trade','Mode','Work Item','Rate ₹','Unit','Rating','Notes','Updated By','Last Updated']];S.contractors.forEach(c=>(c.rates||[]).forEach(r=>ctr.push([c.id,c.name,c.phone,c.area,c.trade,c.mode,r.item,Number(r.rate)||0,r.unit,Number(c.rating)||0,c.notes,c.updatedBy||'',new Date(c.updatedAt||Date.now()).toISOString()])));const shops=[['Shop ID','Shop Name','Owner Name','Phone','Area','Material Item','Brand / Spec','Rate ₹','Unit','Delivery / Notes','Updated By','Last Updated']];S.materialShops.forEach(s=>(s.rates||[]).forEach(r=>shops.push([s.id,s.name,s.owner,s.phone,s.area,r.item,r.spec,Number(r.rate)||0,r.unit,s.delivery,s.updatedBy||'',new Date(s.updatedAt||Date.now()).toISOString()])));const sum=[['CONCEPT DESIGN CRM — Summary'],['Report Type',p.toUpperCase()],['Date Range',x.rg.start+' to '+x.rg.end],['KPI','Value'],['New Leads',x.leads.length],['Comments / Calls Logged',x.acts.length],['Office Visits Booked',x.acts.filter(a=>a.nextType==='Office Visit'||a.kind==='Office Visit').length],['Sketches Sent',x.acts.filter(a=>a.kind==='Sketch Sent').length],['Orders Created',x.orders.length],['Confirmed Orders',x.orders.filter(o=>['Confirmed','Delivered'].includes(o.stage)).length],['Quoted Total ₹',x.total],['Advance Collected ₹',x.adv],['Balance Due ₹',x.balance],['Total Fuel ₹',x.leads.reduce((a,l)=>a+(+l.fuel||0),0)],['Total Contractors',S.contractors.length],['Total Material Shops',S.materialShops.length],[],['Lead Status','Count'],...LEAD_STATUSES.map(st=>[STATUS_LABELS[st]||st,x.leads.filter(l=>l.status===st).length])];const sheets=[['Summary',sum],['Leads & History',leadRows],['Activity Log',act],['Orders & Referrals',ord],['Contractor Rates',ctr],['Material Shop Rates',shops]];const files=[{name:'[Content_Types].xml',data:'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>'},{name:'_rels/.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},{name:'xl/workbook.xml',data:'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((s,i)=>`<sheet name="${xmlEsc(s[0])}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')+'</sheets></workbook>'},{name:'xl/_rels/workbook.xml.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')+'<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'},{name:'xl/styles.xml',data:'<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0F2942"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>'}];sheets.forEach((s,i)=>files.push({name:`xl/worksheets/sheet${i+1}.xml`,data:sheetXml(s[1])}));return {blob:zipStore(files),period:p,date:d};}
-  function exportWorkbook(){try{const w=buildWorkbook();const tag=w.period==='daily'?w.date:w.period==='weekly'?periodRange('weekly',w.date).start:w.period==='monthly'?w.date.slice(0,7):'AllTime';dlFile(w.blob,`CONCEPT_DESIGN_CRM_${w.period}_${tag}.xlsx`,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');toast('Six-sheet Excel report generated');}catch(e){console.error(e);toast('Excel export failed — see console');}}
+  function buildWorkbook(){const p=document.getElementById('reportPeriod')?.value||'daily',d=document.getElementById('reportDate')?.value||todayStr(),x=reportData(p,d);const leadRows=[['Lead ID','Date','Name','Phone','Area','Plot Size','Status','Next Step','Next Date','Fuel ₹','Timeline History']];x.leads.forEach(l=>leadRows.push([l.code,l.date,l.name,l.phone,l.area,l.plot,STATUS_LABELS[l.status]||l.status,l.nextType,l.nextDate,Number(l.fuel)||0,(l.history||[]).map(h=>`${h.date} ${h.time||''} ${h.kind}: ${h.text} (${h.by})`).join(' | ')]));const act=[['Date','Time','Lead ID','Lead Name','Phone','Activity Type','Comment Text','Updated By','Next Step','Next Date','Next Time']];x.acts.forEach(a=>act.push([a.date,a.time,a.leadId,a.leadName,a.phone,a.kind,a.text,a.by,a.nextType||'',a.nextDate||'',a.nextTime||'']));const ord=[['Order ID','Client','Phone','Area','Length ft','Breadth ft','Sq Ft','Rate ₹/sq ft','Quoted Total ₹','Advance ₹','Balance Due ₹','Stage','Referral Type','Referrer Name','Referrer Phone','Referral Fee ₹','Payout Status']];x.orders.forEach(o=>{const i=ord.length;ord.push([o.code,o.client,o.phone,o.area,Number(o.l)||0,Number(o.b)||0,{formula:`E${i+1}*F${i+1}`,value:calcArea(o)},Number(o.rate)||0,{formula:`G${i+1}*H${i+1}`,value:calcTotal(o)},Number(o.adv)||0,{formula:`IF(L${i+1}="Cancelled",0,MAX(0,I${i+1}-J${i+1}))`,value:calcBal(o)},o.stage,o.referralType||'',o.referrerName||'',o.referrerPhone||'',Number(o.referralFee)||0,o.payoutStatus||'None']);});ord.push(['TOTAL','','','','','','',{formula:'0',value:0},{formula:`SUMIF(L2:L${ord.length},"<>Cancelled",I2:I${ord.length})`,value:x.total},{formula:`SUM(J2:J${ord.length})`,value:x.adv},{formula:`SUM(K2:K${ord.length})`,value:x.balance}]);const ctr=[['Contractor ID','Name','Phone','Area','Trade','Mode','Work Item','Rate ₹','Unit','Rating','Notes','Updated By','Last Updated']];S.contractors.forEach(c=>(c.rates||[]).forEach(r=>ctr.push([c.id,c.name,c.phone,c.area,c.trade,c.mode,r.item,Number(r.rate)||0,r.unit,Number(c.rating)||0,c.notes,c.updatedBy||'',new Date(c.updatedAt||Date.now()).toISOString()])));const shops=[['Shop ID','Shop Name','Owner Name','Phone','Area','Material Item','Brand / Spec','Rate ₹','Unit','Delivery / Notes','Updated By','Last Updated']];S.materialShops.forEach(s=>(s.rates||[]).forEach(r=>shops.push([s.id,s.name,s.owner,s.phone,s.area,r.item,r.spec,Number(r.rate)||0,r.unit,s.delivery,s.updatedBy||'',new Date(s.updatedAt||Date.now()).toISOString()])));const sum=[['CONCEPT DESIGN CRM — Summary'],['Report Type',p.toUpperCase()],['Date Range',x.rg.start+' to '+x.rg.end],['KPI','Value'],['New Leads',x.leads.length],['Comments / Calls Logged',x.acts.length],['Office Visits Booked',x.acts.filter(a=>a.nextType==='Office Visit'||a.kind==='Office Visit').length],['Sketches Sent',x.acts.filter(a=>a.kind==='Sketch Sent').length],['Orders Created',x.orders.length],['Confirmed Orders',x.orders.filter(o=>['Confirmed','Delivered'].includes(o.stage)).length],['Quoted Total ₹',x.total],['Advance Collected ₹',x.adv],['Balance Due ₹',x.balance],['Total Fuel ₹',x.leads.reduce((a,l)=>a+(+l.fuel||0),0)],['Total Contractors',S.contractors.length],['Total Material Shops',S.materialShops.length],[],['Lead Status','Count'],...LEAD_STATUSES.map(st=>[STATUS_LABELS[st]||st,x.leads.filter(l=>l.status===st).length])];const sheets=[['Summary',sum],['Leads & History',leadRows],['Activity Log',act],['Orders & Referrals',ord],['Contractor Rates',ctr],['Material Shop Rates',shops],['Referral Earnings',[['Referrer','Phone','Leads Given','Projects','Project Value ₹','Total Fee ₹','Fee Paid ₹','Fee Pending ₹'],...referrerRows().map(r=>[r.name,r.phone,r.leads.size,r.projects,r.value,r.earned,r.paid,r.due])]],['Client Dues',[['Client','Phone','Projects','Project Value ₹','Received ₹','Pending ₹'],...clientRows().map(r=>[r.name,r.phone,r.projects,r.value,r.received,r.pending])]]];const files=[{name:'[Content_Types].xml',data:'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'+sheets.map((s,i)=>`<Override PartName="/xl/worksheets/sheet${i+1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')+'</Types>'},{name:'_rels/.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'},{name:'xl/workbook.xml',data:'<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((s,i)=>`<sheet name="${xmlEsc(s[0])}" sheetId="${i+1}" r:id="rId${i+1}"/>`).join('')+'</sheets></workbook>'},{name:'xl/_rels/workbook.xml.rels',data:'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((s,i)=>`<Relationship Id="rId${i+1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${i+1}.xml"/>`).join('')+'<Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'},{name:'xl/styles.xml',data:'<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><color rgb="FFFFFFFF"/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0F2942"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border/><border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="thin"><color rgb="FFE2E8F0"/></top><bottom style="thin"><color rgb="FFE2E8F0"/></bottom></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles><dxfs count="0"/><tableStyles count="0" defaultTableStyle="TableStyleMedium2" defaultPivotStyle="PivotStyleLight16"/><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="4" fontId="0" fillId="0" borderId="1" xfId="0" applyNumberFormat="1"/></cellXfs></styleSheet>'}];sheets.forEach((s,i)=>files.push({name:`xl/worksheets/sheet${i+1}.xml`,data:sheetXml(s[1])}));return {blob:zipStore(files),period:p,date:d};}
+  function exportWorkbook(){try{const w=buildWorkbook();const tag=w.period==='daily'?w.date:w.period==='weekly'?periodRange('weekly',w.date).start:w.period==='monthly'?w.date.slice(0,7):'AllTime';dlFile(w.blob,`CONCEPT_DESIGN_CRM_${w.period}_${tag}.xlsx`,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');toast('Excel report generated');}catch(e){console.error(e);toast('Excel export failed — see console');}}
   window.exportWorkbook=exportWorkbook;
   // extend order records with referral and lead source fields; existing order modal stays backward compatible.
   const oldOpenOrderModal=openOrderModal;
-  openOrderModal=function(id,pre){oldOpenOrderModal(id,pre);const o=id?S.orders.find(x=>x.id===id):null;const box=document.getElementById('mBody');if(!box)return;const leadOpts=S.leads.map(l=>`<option value="${esc(l.id)}" ${(o?.sourceLeadId||pre?.sourceLeadId||'')===l.id?'selected':''}>${esc(l.code+' • '+l.name+' • '+l.phone+' • '+l.area+' • '+l.plot)}</option>`).join('');box.insertAdjacentHTML('beforeend',`<div class="card" style="margin-top:12px"><div class="c-title">Lead Link & Referral Tracking</div><div class="fg2"><div class="fg full"><label>Link Existing Lead</label><select class="inp" id="oSourceLead"><option value="">Not linked</option>${leadOpts}</select></div><div class="fg"><label>Referral Type</label><select class="inp" id="oReferralType">${['None / Direct Site Visit','Building Material Shop','Contractor / Mistri','Existing Client','Property Dealer','Walk-In','WhatsApp / Social','Other'].map(t=>`<option ${(o?.referralType||'None / Direct Site Visit')===t?'selected':''}>${t}</option>`).join('')}</select></div><div class="fg"><label>Referred By (Name / Phone)</label><input class="inp" id="oReferrer" value="${esc(o?.referrerName||'')}" placeholder="Referrer name"></div><div class="fg"><label>Referral Phone</label><input class="inp" id="oRefPhone" value="${esc(o?.referrerPhone||'')}" placeholder="Mobile number"></div><div class="fg"><label>Referral Fee / Incentive (₹)</label><input class="inp" type="number" id="oReferralFee" value="${Number(o?.referralFee)||0}"></div><div class="fg"><label>Payout Status</label><select class="inp" id="oPayout">${['None','Pending','Paid'].map(t=>`<option ${(o?.payoutStatus||'None')===t?'selected':''}>${t}</option>`).join('')}</select></div></div></div>`);};
-  function pickOrderLead(id){const l=S.leads.find(x=>x.id===id);if(!l)return;const set=(k,v)=>{const e=document.getElementById(k);if(e)e.value=v||'';};set('oClient',l.name);set('oPhone',l.phone);set('oArea',l.area);const m=String(l.plot||'').match(/(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i);if(m){set('oL',m[1]);set('oB',m[2]);if(typeof updCalc==='function')updCalc();}}
+  openOrderModal=function(id,pre){oldOpenOrderModal(id,pre);const o=id?S.orders.find(x=>x.id===id):null;const box=document.getElementById('mBody');if(!box)return;const leadOpts=S.leads.map(l=>`<option value="${esc(l.id)}" ${(o?.sourceLeadId||pre?.srcId||'')===l.id?'selected':''}>${esc(l.code+' • '+l.name+' • '+l.phone+' • '+l.area+' • '+l.plot)}</option>`).join('');box.insertAdjacentHTML('beforeend',`<div class="card" style="margin-top:12px"><div class="c-title">Lead Link & Referral Tracking</div><div class="fg2"><div class="fg full"><label>Link Existing Lead</label><select class="inp" id="oSourceLead" onchange="pickOrderLead(this.value)"><option value="">Not linked</option>${leadOpts}</select></div><div class="fg"><label>Referral Type</label><select class="inp" id="oReferralType">${['None / Direct Site Visit','Building Material Shop','Contractor / Mistri','Existing Client','Property Dealer','Walk-In','WhatsApp / Social','Other'].map(t=>`<option ${(o?.referralType||'None / Direct Site Visit')===t?'selected':''}>${t}</option>`).join('')}</select></div><div class="fg"><label>Referred By (Name / Phone)</label><input class="inp" id="oReferrer" value="${esc(o?.referrerName||'')}" placeholder="Referrer name"></div><div class="fg"><label>Referral Phone</label><input class="inp" id="oRefPhone" value="${esc(o?.referrerPhone||'')}" placeholder="Mobile number"></div><div class="fg"><label>Referral Fee / Incentive (₹)</label><input class="inp" type="number" id="oReferralFee" value="${Number(o?.referralFee)||0}"></div><div class="fg"><label>Payout Status</label><select class="inp" id="oPayout">${['None','Pending','Paid'].map(t=>`<option ${(o?.payoutStatus||'None')===t?'selected':''}>${t}</option>`).join('')}</select></div></div></div>`);if(!id&&pre?.srcId)fillReferrer(pre.srcId);};
+  function fillReferrer(leadId){const l=S.leads.find(x=>x.id===leadId);if(!l||!(l.referredBy||l.referredPhone))return;document.getElementById('oReferrer').value=l.referredBy||'';document.getElementById('oRefPhone').value=l.referredPhone||'';const t=document.getElementById('oReferralType');if(t.selectedIndex===0)t.value='Other';}
+  function pickOrderLead(id){const l=S.leads.find(x=>x.id===id);if(!l)return;fillReferrer(id);const set=(k,v)=>{const e=document.getElementById(k);if(e)e.value=v||'';};set('oClient',l.name);set('oPhone',l.phone);set('oArea',l.area);const m=String(l.plot||'').match(/(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i);if(m){set('oL',m[1]);set('oB',m[2]);if(typeof updCalc==='function')updCalc();}}
   window.pickOrderLead=pickOrderLead;
   const oldSaveOrder=saveOrder;
-  saveOrder=function(id,srcId){const source=document.getElementById('oSourceLead')?.value||srcId||'';const referralType=document.getElementById('oReferralType')?.value||'None / Direct Site Visit';const referrerName=document.getElementById('oReferrer')?.value.trim()||'';const referrerPhone=document.getElementById('oRefPhone')?.value.trim()||'';const referralFee=Number(document.getElementById('oReferralFee')?.value)||0;const payoutStatus=document.getElementById('oPayout')?.value||'None';oldSaveOrder(id,source);const o=S.orders.find(x=>x.id===id)||S.orders[0];if(o){o.sourceLeadId=source;o.referralType=referralType;o.referrerName=referrerName;o.referrerPhone=referrerPhone;o.referralFee=referralFee;o.payoutStatus=payoutStatus;o.updatedAt=Date.now();save();}};
+  saveOrder=function(id,srcId){const source=document.getElementById('oSourceLead')?.value||srcId||'';const referralType=document.getElementById('oReferralType')?.value||'None / Direct Site Visit';const referrerName=document.getElementById('oReferrer')?.value.trim()||'';const referrerPhone=document.getElementById('oRefPhone')?.value.trim()||'';const referralFee=Number(document.getElementById('oReferralFee')?.value)||0;const payoutStatus=document.getElementById('oPayout')?.value||'None';const ok=document.getElementById('oClient').value.trim();oldSaveOrder(id,source);if(!ok)return;const o=id?S.orders.find(x=>x.id===id):S.orders[0];if(o){o.sourceLeadId=source;o.referralType=referralType;o.referrerName=referrerName;o.referrerPhone=referrerPhone;o.referralFee=referralFee;o.payoutStatus=referralFee>0&&payoutStatus==='None'?'Pending':payoutStatus;o.updatedAt=Date.now();save();render();}};
   // Full JSON sharing: package every CRM collection, including lead histories, orders,
   // contractor rates, shop rates, engineers and architects, into one .json attachment.
   window.downloadJSON=function(){
@@ -2510,11 +2469,57 @@ function clearAll() {
   };
   // clear all also clears new directory collections.
   const oldClear=clearAll;clearAll=function(){ask('Clear All Data','Remove all leads, comments, orders, contractor records and material shops from this device? Export a backup first if needed.','Clear All',()=>{const keep={me:S.me,company:S.company,subtitle:S.subtitle,officeAddr:S.officeAddr,shift:S.shift,fuelBudget:S.fuelBudget,lang:S.lang,engineer:S.engineer,weeklyGoal:S.weeklyGoal,driveClientId:S.driveClientId};S=Object.assign(freshState(),keep,{contractors:[],materialShops:[],teamMembers:[],staffMembers:[],expenses:[],contractorSeq:1,shopSeq:1});save();render();toast('All CRM records cleared');});};
+
+  // ===== Referrals & Earnings page =====
+  META.push({id:'referrals',label:'Referrals & Earnings',sub:'Who gave business and what is pending',icon:I.leads});
+  let refTab='referrers';
+  window.setRefTab=t=>{refTab=t;render();};
+  const stat=(l,v,c)=>`<div class="kpi ${c||''}"><div class="kpi-lbl">${l}</div><div class="kpi-val" style="font-size:20px">${v}</div></div>`;
+  function viewReferrals(){
+    const refs=referrerRows(), clients=clientRows(), sum=(a,k)=>a.reduce((n,x)=>n+x[k],0);
+    const isRef=refTab==='referrers';
+    const tabs=`<div class="seg" style="margin-bottom:12px"><button class="${isRef?'on':''}" onclick="setRefTab('referrers')">Referrers</button><button class="${isRef?'':'on'}" onclick="setRefTab('clients')">Client Dues</button></div>`;
+    const head=isRef
+      ? stat('Project Value',inr(sum(refs,'value')))+stat('Fee Paid',inr(sum(refs,'paid')),'green')+stat('Fee Pending',inr(sum(refs,'due')),'hot')
+      : stat('Project Value',inr(sum(clients,'value')))+stat('Received',inr(sum(clients,'received')),'green')+stat('Pending',inr(sum(clients,'pending')),'hot');
+    const projectLine=(o,extra)=>`<div class="srow"><span>${esc(o.code||'')} • ${esc(isRef?o.client:o.pkg)} • ${esc(o.stage)}<br><span class="muted-small">${extra}</span></span><button class="btn btn-soft btn-xs" onclick="openOrderModal('${o.id}')">Edit</button></div>`;
+    const cards=isRef ? refs.map(r=>`<div class="item-card"><div class="item-name">${esc(r.name||r.phone)}</div><div class="muted-small">${esc(r.phone||'No phone')}</div>
+        <div class="lc-grid" style="margin:8px 0"><div>Leads given: <strong>${r.leads.size}</strong></div><div>Projects: <strong>${r.projects}</strong></div><div>Project value: <strong>${inr(r.value)}</strong></div><div>Total fee: <strong>${inr(r.earned)}</strong></div><div>Fee paid: <strong>${inr(r.paid)}</strong></div><div>Fee pending: <strong style="color:#9A3412">${inr(r.due)}</strong></div></div>
+        ${r.orders.map(o=>projectLine(o,`Value ${inr(calcValue(o))} • Fee ${inr(refFee(o))} ${o.payoutStatus==='Paid'?'(Paid)':''}`)+(feeDue(o)?`<button class="btn btn-outline btn-xs no-print" onclick="markFeePaid('${o.id}')">Mark ${inr(feeDue(o))} fee paid</button>`:'')).join('')}</div>`)
+      : clients.map(r=>`<div class="item-card"><div class="item-name">${esc(r.name)}</div><div class="muted-small">${esc(r.phone||'No phone')}</div>
+        <div class="lc-grid" style="margin:8px 0"><div>Projects: <strong>${r.projects}</strong></div><div>Value: <strong>${inr(r.value)}</strong></div><div>Received: <strong>${inr(r.received)}</strong></div><div>Pending: <strong style="color:#9A3412">${inr(r.pending)}</strong></div></div>
+        ${r.orders.map(o=>projectLine(o,`Value ${inr(calcValue(o))} • Pending ${inr(calcBal(o))}`)).join('')}</div>`);
+    const empty=isRef?'No referrals yet. Fill "Referred By" when adding a lead or order.':'No orders yet.';
+    return `${tabs}<div class="kpis" style="grid-template-columns:repeat(3,1fr)">${head}</div>${cards.length?cards.join(''):`<div class="empty">${empty}</div>`}`;
+  }
+  window.markFeePaid=function(id){const o=S.orders.find(x=>x.id===id);if(!o)return;ask('Referral Fee',`Mark ${inr(refFee(o))} to ${o.referrerName||o.referrerPhone} as paid?`,'Mark Paid',()=>{o.payoutStatus='Paid';o.updatedAt=Date.now();save();render();toast('Referral fee marked paid');});};
+
+  const baseRender=render;
+  render=function(){
+    S.company=String(S.company).replace(/CON[S]EPT/gi,'CONCEPT');
+    if(view==='referrals'){renderChrome();document.getElementById('app').innerHTML=viewReferrals();document.getElementById('fabBtn').style.display='none';}
+    else baseRender();
+  };
+  const baseMore=openMoreModal;
+  openMoreModal=function(){baseMore();document.querySelector('#mBody .more-grid').insertAdjacentHTML('afterbegin',`<button class="more-tile" onclick="closeModal();go('referrals')">${I.leads}<span>Referrals & Earnings</span><small>Fees and pending money</small></button>`);};
+
+  // Referred By on the lead form
+  const baseLeadModal=openLeadModal;
+  openLeadModal=function(id){baseLeadModal(id);const l=S.leads.find(x=>x.id===id)||{};const g=document.querySelector('#mBody .fg2');if(g)g.insertAdjacentHTML('beforeend',field('Referred By (Name)','fRefBy',l.referredBy||'')+field('Referrer Phone','fRefPhone',l.referredPhone||'','tel'));};
+  const baseSaveLead=saveLead;
+  saveLead=function(id){
+    const by=document.getElementById('fRefBy')?.value.trim()||'', ph=document.getElementById('fRefPhone')?.value.trim()||'';
+    const ok=document.getElementById('fName').value.trim()||document.getElementById('fArea').value.trim();
+    baseSaveLead(id);
+    if(!ok)return;
+    const l=id?S.leads.find(x=>x.id===id):S.leads[0];
+    if(l){l.referredBy=by;l.referredPhone=ph;save();render();}
+  };
   // Persist updated schema under the legacy key so future revisions can migrate it safely.
   save();
 })();
 
-crmCloudStart();
+render();
 </script>
 </body>
 </html>
